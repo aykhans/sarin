@@ -1,0 +1,911 @@
+// Copyright 2017 The oksvg Authors. All rights reserved.
+// created: 2/12/2017 by S.R.Wiley
+
+package oksvg
+
+import (
+	"encoding/xml"
+	"errors"
+	"log"
+	"math"
+	"slices"
+	"strings"
+
+	"github.com/srwiley/rasterx"
+	"golang.org/x/image/math/fixed"
+)
+
+const (
+	// fontScale converts an SVG font-size into the units the glyph outlines are
+	// built in: the 90 dpi to 72 pt ratio oksvg has always used, over the
+	// fixed.Int26_6 sub-pixel resolution of the font tables.
+	fontScale = 125.0 / 72.0 / 64.0
+
+	// textPath attribute values that change layout.
+	sideRight     = "right"
+	methodStretch = "stretch"
+	adjustGlyphs  = "spacingandglyphs"
+)
+
+// svgFunc defines function interface to use as drawing implementation.
+type svgFunc func(c *IconCursor, attrs []xml.Attr) error
+
+const (
+	// A valid icon does not need deep <use> nesting.
+	maxUseDepth = 32
+	// This is the real bound: depth alone still allows 2^depth work.
+	maxUseExpansions = 10000
+)
+
+var (
+	drawFuncs = map[string]svgFunc{
+		"svg":            svgF,
+		"g":              gF,
+		"line":           lineF,
+		"stop":           stopF,
+		"rect":           rectF,
+		"circle":         circleF,
+		"ellipse":        circleF, //circleF handels ellipse
+		"polyline":       polylineF,
+		"polygon":        polygonF,
+		"path":           pathF,
+		"desc":           descF,
+		"defs":           defsF,
+		"style":          styleF,
+		"title":          titleF,
+		"text":           textF,
+		"tspan":          tSpanF,
+		"textPath":       textPathF,
+		"linearGradient": linearGradientF,
+		"radialGradient": radialGradientF,
+	}
+
+	// textPathShapes holds the draw functions a <textPath> href may reference.
+	textPathShapes = map[string]svgFunc{}
+
+	svgF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		c.icon.ViewBox.X = 0
+		c.icon.ViewBox.Y = 0
+		c.icon.ViewBox.W = 0
+		c.icon.ViewBox.H = 0
+		var width, height float64
+		var err error
+		for _, attr := range attrs {
+			switch attr.Name.Local {
+			case "viewBox":
+				err = c.GetPoints(attr.Value)
+				if len(c.points) != 4 {
+					return errParamMismatch
+				}
+				c.icon.ViewBox.X = c.points[0]
+				c.icon.ViewBox.Y = c.points[1]
+				c.icon.ViewBox.W = c.points[2]
+				c.icon.ViewBox.H = c.points[3]
+			case "width":
+				width, err = parseFloat(attr.Value, 64)
+			case "height":
+				height, err = parseFloat(attr.Value, 64)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if c.icon.ViewBox.W == 0 {
+			c.icon.ViewBox.W = width
+		}
+		if c.icon.ViewBox.H == 0 {
+			c.icon.ViewBox.H = height
+		}
+		return nil
+	}
+
+	gF svgFunc = func(*IconCursor, []xml.Attr) error { return nil } // g does nothing but push the style
+
+	rectF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		var x, y, w, h, rx, ry float64
+		var err error
+		for _, attr := range attrs {
+			switch attr.Name.Local {
+			case "x":
+				x, err = parseFloat(attr.Value, 64)
+			case "y":
+				y, err = parseFloat(attr.Value, 64)
+			case "width":
+				w, err = parseFloat(attr.Value, 64)
+			case "height":
+				h, err = parseFloat(attr.Value, 64)
+			case "rx":
+				rx, err = parseFloat(attr.Value, 64)
+			case "ry":
+				ry, err = parseFloat(attr.Value, 64)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if w == 0 || h == 0 {
+			return nil
+		}
+		rasterx.AddRoundRect(x, y, w+x, h+y, rx, ry, 0, rasterx.RoundGap, &c.Path)
+		return nil
+	}
+
+	circleF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		var cx, cy, rx, ry float64
+		var err error
+		for _, attr := range attrs {
+			switch attr.Name.Local {
+			case "cx":
+				cx, err = parseFloat(attr.Value, 64)
+			case "cy":
+				cy, err = parseFloat(attr.Value, 64)
+			case "r":
+				rx, err = parseFloat(attr.Value, 64)
+				ry = rx
+			case "rx":
+				rx, err = parseFloat(attr.Value, 64)
+			case "ry":
+				ry, err = parseFloat(attr.Value, 64)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if rx == 0 || ry == 0 { // not drawn, but not an error
+			return nil
+		}
+		c.EllipseAt(cx, cy, rx, ry)
+		return nil
+	}
+
+	lineF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		var x1, x2, y1, y2 float64
+		var err error
+		for _, attr := range attrs {
+			switch attr.Name.Local {
+			case "x1":
+				x1, err = parseFloat(attr.Value, 64)
+			case "x2":
+				x2, err = parseFloat(attr.Value, 64)
+			case "y1":
+				y1, err = parseFloat(attr.Value, 64)
+			case "y2":
+				y2, err = parseFloat(attr.Value, 64)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		c.Path.Start(fixed.Point26_6{
+			X: fixed.Int26_6((x1) * 64),
+			Y: fixed.Int26_6((y1) * 64)})
+		c.Path.Line(fixed.Point26_6{
+			X: fixed.Int26_6((x2) * 64),
+			Y: fixed.Int26_6((y2) * 64)})
+		return nil
+	}
+
+	polylineF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		var err error
+		for _, attr := range attrs {
+			switch attr.Name.Local {
+			case "points":
+				err = c.GetPoints(attr.Value)
+				if len(c.points)%2 != 0 {
+					return errors.New("polygon has odd number of points")
+				}
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if len(c.points) >= 4 {
+			c.Path.Start(fixed.Point26_6{
+				X: fixed.Int26_6((c.points[0]) * 64),
+				Y: fixed.Int26_6((c.points[1]) * 64)})
+			for i := 2; i < len(c.points)-1; i += 2 {
+				c.Path.Line(fixed.Point26_6{
+					X: fixed.Int26_6((c.points[i]) * 64),
+					Y: fixed.Int26_6((c.points[i+1]) * 64)})
+			}
+		}
+		return nil
+	}
+
+	polygonF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		err := polylineF(c, attrs)
+		if len(c.points) > 4 {
+			c.Path.Stop(true)
+		}
+		return err
+	}
+
+	pathF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		var err error
+		for _, attr := range attrs {
+			switch attr.Name.Local {
+			case "d":
+				err = c.CompilePath(attr.Value)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	descF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		c.icon.Descriptions = append(c.icon.Descriptions, "")
+		return nil
+	}
+
+	titleF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		c.icon.Titles = append(c.icon.Titles, "")
+		return nil
+	}
+
+	textF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		c.states[len(c.states)-1].inText = true
+		c.states[len(c.states)-1].attr = attrs
+		c.textX, c.textY = 0, 0
+		return nil
+	}
+
+	tSpanF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		// Flush the parent's pending text so the span continues from its pen.
+		parent := &c.states[len(c.states)-2]
+		if err := c.writeText(parent); err != nil {
+			return err
+		}
+		// Inherit the parent's text attributes, overridden by the span's own.
+		st := &c.states[len(c.states)-1]
+		st.attr = append(slices.Clone(parent.attr), attrs...)
+		return nil
+	}
+
+	textPathF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		// Flush the parent's pending text so the path run starts on its own.
+		parent := &c.states[len(c.states)-2]
+		if err := c.writeText(parent); err != nil {
+			return err
+		}
+		// Inherit the parent's text attributes, overridden by the path's own.
+		st := &c.states[len(c.states)-1]
+		st.attr = append(slices.Clone(parent.attr), attrs...)
+		tp := &textPath{side: "left", method: "align", lengthAdjust: "spacing"}
+		var d, path string
+		var err error
+		for _, a := range attrs {
+			switch a.Name.Local {
+			case "d":
+				d = a.Value
+			case "path":
+				path = a.Value
+			case "href":
+				// href takes precedence over the legacy xlink:href.
+				if a.Name.Space == "" || tp.href == "" {
+					tp.href = a.Value
+				}
+			case "startOffset":
+				v := strings.TrimSpace(a.Value)
+				if num, ok := strings.CutSuffix(v, "%"); ok {
+					tp.startOffset, err = parseFloat(num, 64)
+					tp.percent = true
+				} else {
+					tp.startOffset, err = parseFloat(v, 64)
+				}
+			case "side":
+				tp.side = strings.ToLower(strings.TrimSpace(a.Value))
+			case "method":
+				tp.method = strings.ToLower(strings.TrimSpace(a.Value))
+			case "textLength":
+				tp.textLength, err = parseFloat(a.Value, 64)
+				tp.hasTextLength = true
+			case "lengthAdjust":
+				tp.lengthAdjust = strings.ToLower(strings.TrimSpace(a.Value))
+			}
+			if err != nil {
+				return err
+			}
+		}
+		// d is the SVG 2 name; path is its deprecated alias.
+		if d != "" {
+			tp.d = d
+		} else {
+			tp.d = path
+		}
+		st.textPath = tp
+		return nil
+	}
+
+	defsF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		c.states[len(c.states)-1].inDefs = true
+		return nil
+	}
+
+	styleF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		return nil
+	}
+
+	linearGradientF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		var err error
+		c.states[len(c.states)-1].inGrad = true
+		c.grad = &rasterx.Gradient{Points: [5]float64{0, 0, 1, 0, 0},
+			IsRadial: false, Bounds: c.icon.ViewBox, Matrix: rasterx.Identity}
+		for _, attr := range attrs {
+			switch attr.Name.Local {
+			case "id":
+				id := attr.Value
+				if len(id) >= 0 {
+					c.icon.Grads[id] = c.grad
+				} else {
+					return errZeroLengthID
+				}
+			case "x1":
+				c.grad.Points[0], err = readFraction(attr.Value)
+			case "y1":
+				c.grad.Points[1], err = readFraction(attr.Value)
+			case "x2":
+				c.grad.Points[2], err = readFraction(attr.Value)
+			case "y2":
+				c.grad.Points[3], err = readFraction(attr.Value)
+			case "href":
+				if strings.HasPrefix(attr.Value, "#") {
+					gradID := attr.Value[1:]
+					if refGrad, ok := c.icon.Grads[gradID]; ok {
+						c.grad.Points = refGrad.Points
+						c.grad.Matrix = refGrad.Matrix
+						c.grad.Units = refGrad.Units
+						c.grad.Spread = refGrad.Spread
+						c.grad.Stops = refGrad.Stops
+					}
+				}
+			default:
+				err = c.ReadGradAttr(attr)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	radialGradientF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		c.states[len(c.states)-1].inGrad = true
+		c.grad = &rasterx.Gradient{Points: [5]float64{0.5, 0.5, 0.5, 0.5, 0.5},
+			IsRadial: true, Bounds: c.icon.ViewBox, Matrix: rasterx.Identity}
+		var setFx, setFy bool
+		var err error
+		for _, attr := range attrs {
+			switch attr.Name.Local {
+			case "id":
+				id := attr.Value
+				if len(id) >= 0 {
+					c.icon.Grads[id] = c.grad
+				} else {
+					return errZeroLengthID
+				}
+			case "r":
+				c.grad.Points[4], err = readFraction(attr.Value)
+			case "cx":
+				c.grad.Points[0], err = readFraction(attr.Value)
+			case "cy":
+				c.grad.Points[1], err = readFraction(attr.Value)
+			case "fx":
+				setFx = true
+				c.grad.Points[2], err = readFraction(attr.Value)
+			case "fy":
+				setFy = true
+				c.grad.Points[3], err = readFraction(attr.Value)
+			case "href":
+				if strings.HasPrefix(attr.Value, "#") {
+					gradID := attr.Value[1:]
+					if refGrad, ok := c.icon.Grads[gradID]; ok {
+						c.grad.Points = refGrad.Points
+						c.grad.Matrix = refGrad.Matrix
+						c.grad.Units = refGrad.Units
+						c.grad.Spread = refGrad.Spread
+						c.grad.Stops = refGrad.Stops
+					}
+				}
+			default:
+				err = c.ReadGradAttr(attr)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if !setFx { // set fx to cx by default
+			c.grad.Points[2] = c.grad.Points[0]
+		}
+		if !setFy { // set fy to cy by default
+			c.grad.Points[3] = c.grad.Points[1]
+		}
+		return nil
+	}
+
+	stopF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		var err error
+		if c.states[len(c.states)-1].inGrad {
+			stop := rasterx.GradStop{Opacity: 1.0}
+			for _, attr := range attrs {
+				switch attr.Name.Local {
+				case "offset":
+					stop.Offset, err = readFraction(attr.Value)
+				case "style":
+					for _, style := range strings.Split(attr.Value, ";") {
+						keyValue := strings.SplitN(style, ":", 2)
+						if len(keyValue) != 2 {
+							continue
+						}
+						key := strings.TrimSpace(keyValue[0])
+						value := strings.TrimSpace(keyValue[1])
+						switch key {
+						case "stop-color":
+							stop.StopColor, err = c.parseStopColor(value)
+						case "stop-opacity":
+							stop.Opacity, err = parseFloat(value, 64)
+						}
+						if err != nil {
+							return err
+						}
+					}
+				case "stop-color":
+					stop.StopColor, err = c.parseStopColor(attr.Value)
+				case "stop-opacity":
+					stop.Opacity, err = parseFloat(attr.Value, 64)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			c.grad.Stops = append(c.grad.Stops, stop)
+		}
+		return nil
+	}
+	useF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		entry := len(c.states)
+		defer func() {
+			// On an error path the definition's states were pushed but
+			// never popped. Drop them so later elements inherit the
+			// correct style.
+			if len(c.states) > entry {
+				c.states = c.states[:entry]
+			}
+		}()
+		var (
+			href string
+			x, y float64
+			err  error
+		)
+		for _, attr := range attrs {
+			switch attr.Name.Local {
+			case "href":
+				href = attr.Value
+			case "x":
+				x, err = parseFloat(attr.Value, 64)
+			case "y":
+				y, err = parseFloat(attr.Value, 64)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		// Translate the Style adder matrix by use's x and y
+		c.states[len(c.states)-1].style.mAdder.M =
+			c.states[len(c.states)-1].style.mAdder.M.Translate(x, y)
+		if href == "" {
+			return errors.New("only use tags with href is supported")
+		}
+		if !strings.HasPrefix(href, "#") {
+			return errors.New("only the ID CSS selector is supported")
+		}
+		id := href[1:]
+		if c.activeUses[id] {
+			return errors.New("recursive <use> reference to \"" + href + "\"")
+		}
+		defs, ok := c.icon.Defs[id]
+		if !ok {
+			return errors.New("href ID in use statement was not found in saved defs")
+		}
+		if c.activeUses == nil {
+			c.activeUses = make(map[string]bool)
+		}
+		if len(c.activeUses) >= maxUseDepth {
+			return errors.New("maximum <use> depth exceeded")
+		}
+		if c.useExpansions >= maxUseExpansions {
+			return errors.New("maximum <use> expansion count exceeded")
+		}
+		c.useExpansions++
+		c.activeUses[id] = true
+		defer delete(c.activeUses, id)
+		for _, def := range defs {
+			if def.Tag == "endg" {
+				// pop style
+				c.states = c.states[:len(c.states)-1]
+				continue
+			}
+			if err = c.PushState(def.Tag, def.Attrs); err != nil {
+				return err
+			}
+			df, ok := drawFuncs[def.Tag]
+			if !ok {
+				errStr := "Cannot process svg element " + def.Tag
+				switch c.ErrorMode {
+				case StrictErrorMode:
+					return errors.New(errStr)
+				case WarnErrorMode:
+					log.Println(errStr)
+				}
+				return nil
+			}
+			if err := df(c, def.Attrs); err != nil {
+				return err
+			}
+			//Did c.Path get added to during the drawFunction call iteration?
+			if len(c.Path) > 0 {
+				//The cursor parsed a path from the xml element
+				pathCopy := make(rasterx.Path, len(c.Path))
+				copy(pathCopy, c.Path)
+				c.icon.SVGPaths = append(c.icon.SVGPaths, SvgPath{c.states[len(c.states)-1].style, pathCopy})
+				c.Path = c.Path[:0]
+			}
+			if def.Tag != "g" {
+				// pop style
+				c.states = c.states[:len(c.states)-1]
+			}
+		}
+		return nil
+	}
+)
+
+func init() {
+	// avoids cyclical static declaration
+	// called on package initialization
+	drawFuncs["use"] = useF
+	// textPathShapes resolves the basic shapes a <textPath> href may reference.
+	for _, tag := range []string{"path", "rect", "circle", "ellipse", "line", "polyline", "polygon"} {
+		textPathShapes[tag] = drawFuncs[tag]
+	}
+}
+
+func (cursor *IconCursor) writeText(st *state) (err error) {
+	if len(cursor.fonts) == 0 {
+		return
+	}
+	tx, ty := cursor.textX, cursor.textY
+	kerning := true
+	letterSpacing := 0.0
+	fontSize := 12.0
+	var rotateList, dxList, dyList []float64
+
+	for _, a := range st.attr {
+		switch a.Name.Local {
+		case "x":
+			tx, err = parseFloat(a.Value, 64)
+		case "y":
+			ty, err = parseFloat(a.Value, 64)
+		case "dx":
+			dxList, err = ReadFloatList(a.Value)
+		case "dy":
+			dyList, err = ReadFloatList(a.Value)
+		case "rotate":
+			rotateList, err = ReadFloatList(a.Value)
+		case "font-kerning":
+			v := strings.ToLower(a.Value)
+			if v == "none" || v == "false" || v == "no" || v == "0" {
+				kerning = false
+			}
+		case "font-size":
+			fontSize, err = parseFloat(a.Value, 64)
+		case "letter-spacing":
+			letterSpacing, err = parseFloat(a.Value, 64)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	// Positioning attributes apply once; later spans continue from the pen.
+	st.attr = slices.DeleteFunc(st.attr, func(a xml.Attr) bool {
+		switch a.Name.Local {
+		case "x", "y", "dx", "dy", "rotate":
+			return true
+		}
+		return false
+	})
+	raw := st.text
+	st.text = ""
+
+	scale := fontSize * fontScale
+	letterSpacing *= scale
+	curStyle := st.style
+	fontIndex := min(curStyle.fontIndex, len(cursor.fonts)-1)
+
+	var allPaths rasterx.Path
+	posX, posY := tx, ty
+
+	if len(dxList) == 0 {
+		dxList = []float64{0}
+	}
+	if len(dyList) == 0 {
+		dyList = []float64{0}
+	}
+	if len(rotateList) == 0 {
+		rotateList = []float64{0}
+	}
+
+	if len(raw) > 0 {
+		// Collapse runs of white space, as xml:space="default" requires.
+		text := strings.Join(strings.Fields(raw), " ")
+		if text != "" {
+			// A span keeps one boundary space so it stays separated from its
+			// siblings; the text run itself is trimmed at its start. A trailing
+			// space only advances the pen, which is discarded at the run's end.
+			if st.name == "tspan" && raw[0] <= ' ' {
+				text = " " + text
+			}
+			if raw[len(raw)-1] <= ' ' {
+				text += " "
+			}
+			if st.textPath != nil {
+				cursor.writeTextPath(st, text, scale, letterSpacing, kerning, fontIndex)
+				cursor.textX, cursor.textY = posX, posY
+				return
+			}
+		}
+
+		dxIdx, dyIdx, rotateIdx := 0, 0, 0
+		lastGName := ""
+		for i, r := range text {
+			dx := dxList[dxIdx]
+			dy := dyList[dyIdx]
+			rotate := rotateList[rotateIdx]
+
+			if dxIdx < len(dxList)-1 {
+				dxIdx++
+			}
+			if dyIdx < len(dyList)-1 {
+				dyIdx++
+			}
+			if rotateIdx < len(rotateList)-1 {
+				rotateIdx++
+			}
+
+			m := rasterx.Identity.Translate(posX+dx, posY+dy).Rotate(rotate*math.Pi/180).Scale(scale, scale)
+			gname, p, advance := cursor.fonts[fontIndex].RuneToPaths(r, lastGName, m, kerning)
+			lastGName = gname
+
+			if len(p) > 0 {
+				allPaths = append(allPaths, p...)
+			}
+
+			posX += float64(advance.X) / 64 * scale
+			posY += float64(advance.Y) / 64 * scale
+
+			if i < len(text)-1 {
+				posX += letterSpacing
+			}
+		}
+
+		cursor.icon.SVGPaths = append(cursor.icon.SVGPaths, SvgPath{curStyle, allPaths})
+	}
+	cursor.textX, cursor.textY = posX, posY
+	return
+}
+func (c *IconCursor) textPathGeometry(tp *textPath) rasterx.Path {
+	if tp.d != "" {
+		pc := &PathCursor{ErrorMode: c.ErrorMode}
+		// A valid prefix before an error is used as is; only a path with no
+		// segments at all falls back to the referenced element.
+		if err := pc.CompilePath(tp.d); err == nil || len(pc.Path) > 0 {
+			return pc.Path
+		}
+	}
+	if !strings.HasPrefix(tp.href, "#") {
+		return nil
+	}
+	defs, ok := c.icon.Defs[tp.href[1:]]
+	if !ok {
+		return nil
+	}
+	// The shape functions read only the embedded PathCursor, so share the
+	// parent's icon rather than allocating a fresh one with unused maps.
+	pc := &IconCursor{PathCursor: PathCursor{ErrorMode: c.ErrorMode}, icon: c.icon}
+	for _, def := range defs {
+		if def.Tag == "endg" {
+			continue
+		}
+		if df, ok := textPathShapes[def.Tag]; ok {
+			df(pc, def.Attrs)
+		}
+		break
+	}
+	return pc.Path
+}
+
+// pathPoint is a point on a flattened path with its distance from the start.
+type pathPoint struct {
+	x, y, dist float64
+}
+
+// flattenPath approximates a path with a polyline and cumulative arc lengths.
+func flattenPath(p rasterx.Path) []pathPoint {
+	pts := make([]pathPoint, 0, len(p))
+	dist := 0.0
+	var cur, start [2]float64
+	add := func(x, y float64) {
+		if n := len(pts); n > 0 {
+			dist += math.Hypot(x-pts[n-1].x, y-pts[n-1].y)
+		}
+		pts = append(pts, pathPoint{x, y, dist})
+	}
+	f := func(i int) float64 { return float64(p[i]) / 64 }
+	for i := 0; i < len(p); {
+		switch rasterx.PathCommand(p[i]) {
+		case rasterx.PathMoveTo:
+			cur = [2]float64{f(i + 1), f(i + 2)}
+			start = cur
+			add(cur[0], cur[1])
+			i += 3
+		case rasterx.PathLineTo:
+			cur = [2]float64{f(i + 1), f(i + 2)}
+			add(cur[0], cur[1])
+			i += 3
+		case rasterx.PathQuadTo:
+			c := [2]float64{f(i + 1), f(i + 2)}
+			e := [2]float64{f(i + 3), f(i + 4)}
+			n := curveSteps(cur, c, e)
+			for s := 1; s <= n; s++ {
+				t := float64(s) / float64(n)
+				u := 1 - t
+				add(u*u*cur[0]+2*u*t*c[0]+t*t*e[0], u*u*cur[1]+2*u*t*c[1]+t*t*e[1])
+			}
+			cur = e
+			i += 5
+		case rasterx.PathCubicTo:
+			c1 := [2]float64{f(i + 1), f(i + 2)}
+			c2 := [2]float64{f(i + 3), f(i + 4)}
+			e := [2]float64{f(i + 5), f(i + 6)}
+			n := curveSteps(cur, c1, c2, e)
+			for s := 1; s <= n; s++ {
+				t := float64(s) / float64(n)
+				u := 1 - t
+				add(u*u*u*cur[0]+3*u*u*t*c1[0]+3*u*t*t*c2[0]+t*t*t*e[0],
+					u*u*u*cur[1]+3*u*u*t*c1[1]+3*u*t*t*c2[1]+t*t*t*e[1])
+			}
+			cur = e
+			i += 7
+		case rasterx.PathClose:
+			cur = start
+			add(cur[0], cur[1])
+			i++
+		default:
+			i++
+		}
+	}
+	return pts
+}
+
+// curveSteps returns a flattening step count proportional to the control polygon length.
+func curveSteps(pts ...[2]float64) int {
+	ln := 0.0
+	for i := 1; i < len(pts); i++ {
+		ln += math.Hypot(pts[i][0]-pts[i-1][0], pts[i][1]-pts[i-1][1])
+	}
+	return int(math.Min(math.Max(ln/2, 4), 100))
+}
+
+// reversePath returns pts reversed, with distances measured from the new start.
+func reversePath(pts []pathPoint) []pathPoint {
+	total := pts[len(pts)-1].dist
+	out := make([]pathPoint, len(pts))
+	for i, p := range pts {
+		out[len(pts)-1-i] = pathPoint{p.x, p.y, total - p.dist}
+	}
+	return out
+}
+
+// pointAt returns the position and unit tangent at distance d along pts.
+func pointAt(pts []pathPoint, d float64) (x, y, tx, ty float64) {
+	if len(pts) < 2 {
+		if len(pts) == 1 {
+			return pts[0].x, pts[0].y, 1, 0
+		}
+		return 0, 0, 1, 0
+	}
+	lo, hi := 1, len(pts)-1
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if pts[mid].dist < d {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	a, b := pts[lo-1], pts[lo]
+	t := 0.0
+	if seg := b.dist - a.dist; seg > 0 {
+		t = (d - a.dist) / seg
+	}
+	x, y = a.x+t*(b.x-a.x), a.y+t*(b.y-a.y)
+	dx, dy := b.x-a.x, b.y-a.y
+	if l := math.Hypot(dx, dy); l > 0 {
+		tx, ty = dx/l, dy/l
+	} else {
+		tx = 1
+	}
+	return
+}
+
+// writeTextPath lays a text run along the path of a <textPath> element.
+func (cursor *IconCursor) writeTextPath(st *state, text string, scale, letterSpacing float64,
+	kerning bool, fontIndex int) {
+	tp := st.textPath
+	pts := flattenPath(cursor.textPathGeometry(tp))
+	if len(pts) < 2 {
+		return
+	}
+	if tp.side == sideRight {
+		pts = reversePath(pts)
+	}
+	total := pts[len(pts)-1].dist
+	start := tp.startOffset
+	if tp.percent {
+		start *= total / 100
+	}
+	font := &cursor.fonts[fontIndex]
+
+	// Advance widths in user units, and the run's total advance.
+	runes := []rune(text)
+	adv := make([]float64, len(runes))
+	sum := 0.0
+	for i, r := range runes {
+		if g, ok := font.GlyphForRune(r); ok {
+			adv[i] = float64(g.Width) / 64 * scale
+		}
+		sum += adv[i]
+	}
+	sum += letterSpacing * float64(len(adv)-1)
+
+	// textLength forces the run's total advance; stretch fits it to the path.
+	glyphScale, gap := 1.0, letterSpacing
+	if tp.hasTextLength && sum > 0 {
+		if tp.lengthAdjust == adjustGlyphs {
+			glyphScale = tp.textLength / sum
+		} else if n := len(adv) - 1; n > 0 {
+			gap += (tp.textLength - sum) / float64(n)
+		}
+	}
+	if tp.method == methodStretch && sum > 0 {
+		glyphScale *= (total - start) / sum
+	}
+
+	var allPaths rasterx.Path
+	pen := start
+	lastGName := ""
+	for i, r := range runes {
+		a := adv[i] * glyphScale
+		d := pen + a/2
+		pen += a + gap*glyphScale
+		if d > total {
+			break // the rest of the run lies past the end of the path
+		}
+		if d < 0 {
+			continue
+		}
+		px, py, tx, ty := pointAt(pts, d)
+		// Back the glyph up by half its advance so its midpoint sits on d.
+		px -= a / 2 * tx
+		py -= a / 2 * ty
+		angle := math.Atan2(ty, tx)
+		m := rasterx.Identity.Translate(px, py).Rotate(angle).
+			Scale(scale*glyphScale, scale)
+		gname, p, _ := font.RuneToPaths(r, lastGName, m, kerning)
+		lastGName = gname
+		allPaths = append(allPaths, p...)
+	}
+	if len(allPaths) > 0 {
+		cursor.icon.SVGPaths = append(cursor.icon.SVGPaths, SvgPath{st.style, allPaths})
+	}
+}
