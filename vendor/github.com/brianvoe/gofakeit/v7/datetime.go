@@ -45,7 +45,7 @@ func DateRange(start, end time.Time) time.Time { return dateRange(GlobalFaker, s
 func (f *Faker) DateRange(start, end time.Time) time.Time { return dateRange(f, start, end) }
 
 func dateRange(f *Faker, start time.Time, end time.Time) time.Time {
-	return time.Unix(0, int64(number(f, int(start.UnixNano()), int(end.UnixNano())))).UTC()
+	return time.Unix(0, randInt64Range(f, start.UnixNano(), end.UnixNano())).UTC()
 }
 
 // NanoSecond will generate a random nano second
@@ -320,6 +320,17 @@ func isASCIIDigit(b byte) bool {
 	return b >= '0' && b <= '9'
 }
 
+// clockOnSafeDay keeps the clock of t. A clock-only layout parses as year 0, and
+// UnixNano of that year does not fit in an int64, so the value wraps and the clock
+// comes back shifted. Move those times onto 2000-01-01. A time UnixNano can already
+// represent is left as it is.
+func clockOnSafeDay(t time.Time) time.Time {
+	if y := t.Year(); y >= 1678 && y <= 2261 {
+		return t
+	}
+	return time.Date(2000, 1, 1, t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+}
+
 func addDateTimeLookup() {
 	AddFuncLookup("date", Info{
 		Display:     "Date",
@@ -440,7 +451,7 @@ func addDateTimeLookup() {
 				return nil, err
 			}
 
-			return DateRange(startDateTime, endDateTime).Format(format), nil
+			return f.DateRange(startDateTime, endDateTime).Format(format), nil
 		},
 	})
 
@@ -791,14 +802,12 @@ func addDateTimeLookup() {
 			}
 
 			// Generate random time between start and end
+			start = clockOnSafeDay(start)
+			end = clockOnSafeDay(end)
 			startNano := start.UnixNano()
 			endNano := end.UnixNano()
 
-			if startNano > endNano {
-				startNano, endNano = endNano, startNano
-			}
-
-			randomNano := int64(number(f, int(startNano), int(endNano)))
+			randomNano := randInt64Range(f, startNano, endNano)
 			randomTime := time.Unix(0, randomNano).UTC()
 
 			return randomTime.Format(golangFormat), nil
