@@ -10,11 +10,12 @@ vars:
 
 tasks:
   ftl:
-    desc: Run fmt, tidy, and lint.
+    desc: Run tidy, vendor, fmt, fix, and lint.
     cmds:
+      - task: tidy
+      - task: vendor
       - task: fmt
       - task: fix
-      - task: tidy
       - task: lint
 
   fmt:
@@ -30,9 +31,13 @@ tasks:
       - go fix ./...
 
   tidy:
-    desc: Run go mod tidy and sync vendor/.
+    desc: Run go mod tidy.
     cmds:
       - go mod tidy {{.CLI_ARGS}}
+
+  vendor:
+    desc: Sync vendor/ with go.mod.
+    cmds:
       - go mod vendor
 
   lint:
