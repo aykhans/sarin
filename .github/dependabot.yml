@@ -7,5 +7,6 @@ version: 2
 updates:
   - package-ecosystem: "gomod" # See documentation for possible values
     directory: "/" # Location of package manifests
+    vendor: true # Keep vendor/ in sync with go.mod
     schedule:
       interval: "daily"

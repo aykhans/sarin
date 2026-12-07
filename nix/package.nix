@@ -12,7 +12,7 @@
 
   src = lib.cleanSource ../.;
 
-  vendorHash = "sha256-cIhHmDJQt3unqlTxMuFbYJo+6aIhqfAUEeZGHyWRiO8=";
+  vendorHash = null; # built from the committed vendor/
 
   subPackages = [ "cmd/cli" ];
 

@@ -7,10 +7,6 @@ ARG GIT_COMMIT=unknown
 
 WORKDIR /src
 
-RUN --mount=type=bind,source=./go.mod,target=./go.mod \
-    --mount=type=bind,source=./go.sum,target=./go.sum \
-    go mod download
-
 RUN --mount=type=bind,source=./,target=./ \
     CGO_ENABLED=0 go build \
     -ldflags "-X 'go.aykhans.me/sarin/internal/version.Version=${VERSION}' \

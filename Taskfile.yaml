@@ -30,9 +30,10 @@ tasks:
       - go fix ./...
 
   tidy:
-    desc: Run go mod tidy.
+    desc: Run go mod tidy and sync vendor/.
     cmds:
       - go mod tidy {{.CLI_ARGS}}
+      - go mod vendor
 
   lint:
     desc: Run linters
@@ -40,11 +41,6 @@ tasks:
       - install-golangci-lint
     cmds:
       - "{{.GOLANGCI}} run"
-
-  nix-hash:
-    desc: Recompute nix/package.nix vendorHash after a dependency change.
-    cmds:
-      - nix run nixpkgs#nix-update -- --flake --version=skip --no-src default
 
   test:
     desc: Run Go tests.
