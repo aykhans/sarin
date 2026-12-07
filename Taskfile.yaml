@@ -10,11 +10,12 @@ vars:
 
 tasks:
   ftl:
-    desc: Run fmt, tidy, and lint.
+    desc: Run tidy, vendor, fmt, fix, and lint.
     cmds:
+      - task: tidy
+      - task: vendor
       - task: fmt
       - task: fix
-      - task: tidy
       - task: lint
 
   fmt:
@@ -34,17 +35,17 @@ tasks:
     cmds:
       - go mod tidy {{.CLI_ARGS}}
 
+  vendor:
+    desc: Sync vendor/ with go.mod.
+    cmds:
+      - go mod vendor
+
   lint:
     desc: Run linters
     deps:
       - install-golangci-lint
     cmds:
       - "{{.GOLANGCI}} run"
-
-  nix-hash:
-    desc: Recompute nix/package.nix vendorHash after a dependency change.
-    cmds:
-      - nix run nixpkgs#nix-update -- --flake --version=skip --no-src default
 
   test:
     desc: Run Go tests.

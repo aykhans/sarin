@@ -1,4 +1,4 @@
-ARG GO_VERSION=1.27.3
+ARG GO_VERSION=1.27.4
 
 FROM docker.io/library/golang:${GO_VERSION}-alpine AS builder
 
@@ -6,10 +6,6 @@ ARG VERSION=unknown
 ARG GIT_COMMIT=unknown
 
 WORKDIR /src
-
-RUN --mount=type=bind,source=./go.mod,target=./go.mod \
-    --mount=type=bind,source=./go.sum,target=./go.sum \
-    go mod download
 
 RUN --mount=type=bind,source=./,target=./ \
     CGO_ENABLED=0 go build \
