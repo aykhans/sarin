@@ -56,6 +56,44 @@ func (okv jsonOrderedKeyVal) MarshalJSON() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// jsonFieldDecoder decodes the json of a field, like the output of a nested json lookup, keeping its numbers
+// as json.Number. Going through float64 would round integers past 2^53, a uint64 id 16526141687177076148
+// came out as 16526141687177077000 in json and csv and as 1.6526141687177077e+19 in xml.
+type jsonFieldDecoder struct {
+	input *bytes.Buffer
+	dec   *json.Decoder
+}
+
+func (d *jsonFieldDecoder) fieldValue(value any) (any, error) {
+	data, ok := value.([]byte)
+	if !ok {
+		return fieldValue(value)
+	}
+
+	return d.decode(data)
+}
+
+// decode decodes data, which has to be a single json value
+func (d *jsonFieldDecoder) decode(data []byte) (any, error) {
+	var nested any
+	if !json.Valid(data) {
+		// Preserve the syntax error for invalid or trailing JSON.
+		return nil, json.Unmarshal(data, &nested)
+	}
+	// Reuse the decoder within one JSON generation call. UseNumber keeps
+	// integers intact, and a newline terminates scalar values without EOF.
+	if d.dec == nil {
+		d.input = new(bytes.Buffer)
+		d.dec = json.NewDecoder(d.input)
+		d.dec.UseNumber()
+	}
+	d.input.Reset()
+	d.input.Write(data)
+	d.input.WriteByte('\n')
+	err := d.dec.Decode(&nested)
+	return nested, err
+}
+
 // JSON generates an object or an array of objects in json format.
 // A nil JSONOptions returns a randomly structured JSON.
 func JSON(jo *JSONOptions) ([]byte, error) { return jsonFunc(GlobalFaker, jo) }
@@ -83,6 +121,7 @@ func jsonFunc(f *Faker, jo *JSONOptions) ([]byte, error) {
 		return nil, errors.New("must pass fields in order to build json object(s)")
 	}
 
+	var decoder jsonFieldDecoder
 	if jo.Type == "object" {
 		v := make(jsonOrderedKeyVal, len(jo.Fields))
 
@@ -106,14 +145,9 @@ func jsonFunc(f *Faker, jo *JSONOptions) ([]byte, error) {
 				return nil, err
 			}
 
-			if _, ok := value.([]byte); ok {
-				// If it's a slice, unmarshal it into an interface
-				var val any
-				err := json.Unmarshal(value.([]byte), &val)
-				if err != nil {
-					return nil, err
-				}
-				value = val
+			value, err = decoder.fieldValue(value)
+			if err != nil {
+				return nil, err
 			}
 
 			v[i] = &jsonKeyVal{Key: field.Name, Value: value}
@@ -122,12 +156,10 @@ func jsonFunc(f *Faker, jo *JSONOptions) ([]byte, error) {
 
 		// Marshal into bytes
 		if jo.Indent {
-			j, _ := json.MarshalIndent(v, "", "    ")
-			return j, nil
+			return json.MarshalIndent(v, "", "    ")
 		}
 
-		j, _ := json.Marshal(v)
-		return j, nil
+		return json.Marshal(v)
 	}
 
 	if jo.Type == "array" {
@@ -160,14 +192,9 @@ func jsonFunc(f *Faker, jo *JSONOptions) ([]byte, error) {
 					return nil, err
 				}
 
-				if _, ok := value.([]byte); ok {
-					// If it's a slice, unmarshal it into an interface
-					var val any
-					err := json.Unmarshal(value.([]byte), &val)
-					if err != nil {
-						return nil, err
-					}
-					value = val
+				value, err = decoder.fieldValue(value)
+				if err != nil {
+					return nil, err
 				}
 
 				vr[ii] = &jsonKeyVal{Key: field.Name, Value: value}
@@ -178,12 +205,10 @@ func jsonFunc(f *Faker, jo *JSONOptions) ([]byte, error) {
 
 		// Marshal into bytes
 		if jo.Indent {
-			j, _ := json.MarshalIndent(v, "", "    ")
-			return j, nil
+			return json.MarshalIndent(v, "", "    ")
 		}
 
-		j, _ := json.Marshal(v)
-		return j, nil
+		return json.Marshal(v)
 	}
 
 	return nil, errors.New("invalid type, must be array or object")
