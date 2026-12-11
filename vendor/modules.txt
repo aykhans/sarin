@@ -124,7 +124,7 @@ github.com/mattn/go-runewidth
 ## explicit; go 1.19
 github.com/microcosm-cc/bluemonday
 github.com/microcosm-cc/bluemonday/css
-# github.com/molecule-man/go-brrr v1.3.1
+# github.com/molecule-man/go-brrr v1.3.2-0.20261101111244-7f3bd1ff320b
 ## explicit; go 1.22.0
 github.com/molecule-man/go-brrr
 github.com/molecule-man/go-brrr/internal/core
@@ -146,7 +146,7 @@ github.com/srwiley/rasterx
 # github.com/valyala/bytebufferpool v1.0.0
 ## explicit
 github.com/valyala/bytebufferpool
-# github.com/valyala/fasthttp v1.81.0
+# github.com/valyala/fasthttp v1.82.0
 ## explicit; go 1.26.0
 github.com/valyala/fasthttp
 github.com/valyala/fasthttp/fasthttputil
