@@ -32,7 +32,7 @@ github.com/aymerick/douceur/parser
 # github.com/bits-and-blooms/bitset v1.30.0
 ## explicit; go 1.16
 github.com/bits-and-blooms/bitset
-# github.com/brianvoe/gofakeit/v7 v7.18.1
+# github.com/brianvoe/gofakeit/v7 v7.18.12
 ## explicit; go 1.22
 github.com/brianvoe/gofakeit/v7
 github.com/brianvoe/gofakeit/v7/data
