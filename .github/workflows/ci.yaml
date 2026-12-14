@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    paths:
+      - "**.go"
+      - "go.mod"
+      - "go.sum"
+      - "vendor/**"
+      - ".golangci.yaml"
+      - "nix/**"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    name: CI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: ci-${{ hashFiles('flake.lock', 'go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            ci-${{ hashFiles('flake.lock', 'go.sum') }}-
+            ci-
+
+      - name: nix fmt
+        run: nix fmt
+
+      - name: nothing left to commit
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            git diff
+            echo "::error::nix fmt changed files, run it locally and commit the result"
+            exit 1
+          fi
+
+      - name: actionlint
+        run: nix run --inputs-from . nixpkgs#actionlint
+
+      - name: nix build
+        run: nix build .#default --no-link --print-build-logs
+
+      - name: nix build image
+        run: |
+          nix build .#docker --out-link image --print-build-logs
+          docker load < image
+          docker run --rm --user nonroot "sarin:v$(nix eval --raw .#default.version)" --version
+
+      - name: image index
+        run: |
+          podman manifest create sarin
+          podman manifest add sarin docker-archive:image
+          podman manifest inspect sarin | jq -e '[.manifests[].platform | "\(.os)/\(.architecture)"] == ["linux/amd64"]'
+          podman manifest push --all sarin "oci:$RUNNER_TEMP/sarin-oci"

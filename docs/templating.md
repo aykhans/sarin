@@ -349,7 +349,7 @@ These functions are powered by [gofakeit](https://github.com/brianvoe/gofakeit) 
 | `fakeit_ProductCategory`    | Product category    | `"clothing"`                      |
 | `fakeit_ProductFeature`     | Product feature     | `"ultra-lightweight"`             |
 | `fakeit_ProductMaterial`    | Product material    | `"brass"`                         |
-| `fakeit_ProductUPC`         | UPC code            | `"012780949980"`                  |
+| `fakeit_ProductUPC`         | UPC code            | `"012780949981"`                  |
 | `fakeit_ProductAudience`    | Target audience     | `[adults]`                        |
 | `fakeit_ProductDimension`   | Product dimension   | `"medium"`                        |
 | `fakeit_ProductUseCase`     | Use case            | `"home"`                          |
@@ -377,7 +377,7 @@ These functions are powered by [gofakeit](https://github.com/brianvoe/gofakeit) 
 | `fakeit_Bio`            | Biography              | `"Born in New York, John grew up to become a Software Engineer..."` |
 | `fakeit_Email`          | Email address          | `"priscilla.thornton@duncan.biz"`                                   |
 | `fakeit_Phone`          | Phone number           | `"6136459948"`                                                      |
-| `fakeit_PhoneFormatted` | Formatted phone        | `"136-459-9489"`                                                    |
+| `fakeit_PhoneFormatted` | Formatted phone        | `"(331)208-4457"`                                                   |
 
 ### Generate
 
@@ -636,7 +636,7 @@ These functions are powered by [gofakeit](https://github.com/brianvoe/gofakeit) 
 | `fakeit_CreditCardType`                  | Card type                                             | `"Visa"`                                                       |
 | `fakeit_CurrencyLong`                    | Currency name                                         | `"United States Dollar"`                                       |
 | `fakeit_CurrencyShort`                   | Currency code                                         | `"USD"`                                                        |
-| `fakeit_AchRouting`                      | ACH routing number                                    | `"513715684"`                                                  |
+| `fakeit_AchRouting`                      | ACH routing number                                    | `"095565372"`                                                  |
 | `fakeit_AchAccount`                      | ACH account number                                    | `"491527954328"`                                               |
 | `fakeit_BitcoinAddress`                  | Bitcoin address                                       | `"1BoatSLRHtKNngkdXEeobR76b53LETtpyT"`                         |
 | `fakeit_BitcoinPrivateKey`               | Bitcoin private key                                   | `"5JMZxkQX2PgaasaHc8wnWLNdMu7rxeU7xS64ev7RWNinacicPfm"`        |

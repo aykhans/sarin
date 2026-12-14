@@ -25,6 +25,24 @@ const (
 	sideRight     = "right"
 	methodStretch = "stretch"
 	adjustGlyphs  = "spacingandglyphs"
+
+	// textAreaBreak marks a forced line break recorded by <tbreak>. XML text
+	// cannot contain a NUL — not even as a character reference — so the
+	// sentinel cannot collide with document content.
+	textAreaBreak = "\x00"
+
+	// xmlSpaceNS is the namespace encoding/xml expands the predefined "xml"
+	// prefix to, so xml:space attributes arrive under either form.
+	xmlSpaceNS = "http://www.w3.org/XML/1998/namespace"
+
+	// textArea text-align values. start is the SVG Tiny 1.2 initial value and
+	// resolves to left for left-to-right text, the only direction oksvg lays
+	// out. justify is an extension; the specification does not define it.
+	alignStart   = "start"
+	alignEnd     = "end"
+	alignCenter  = "center"
+	alignRight   = "right"
+	alignJustify = "justify"
 )
 
 // svgFunc defines function interface to use as drawing implementation.
@@ -56,6 +74,8 @@ var (
 		"text":           textF,
 		"tspan":          tSpanF,
 		"textPath":       textPathF,
+		"textArea":       textAreaF,
+		"tbreak":         tbreakF,
 		"linearGradient": linearGradientF,
 		"radialGradient": radialGradientF,
 	}
@@ -64,11 +84,20 @@ var (
 	textPathShapes = map[string]svgFunc{}
 
 	svgF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
-		c.icon.ViewBox.X = 0
-		c.icon.ViewBox.Y = 0
-		c.icon.ViewBox.W = 0
-		c.icon.ViewBox.H = 0
-		var width, height float64
+		// The root <svg> sets the icon's ViewBox, which sizes the raster.
+		// oksvg sizes the raster from the viewBox and ignores the root
+		// width and height when a viewBox is present, so the viewport
+		// fitting preserveAspectRatio defines is not applied here.
+		// A nested <svg> instead establishes a viewport: it saves the
+		// ViewBox in effect to restore when the element ends, replaces it
+		// with its own for its children's percentage reference, and
+		// transforms its children from its viewBox into its viewport.
+		root := !c.rootSvgSeen
+		c.rootSvgSeen = true
+		parentW, parentH := c.icon.ViewBox.W, c.icon.ViewBox.H
+		var vbX, vbY, vbW, vbH float64
+		var width, height, x, y float64
+		var hasViewBox, hasWidth, hasHeight bool
 		var err error
 		for _, attr := range attrs {
 			switch attr.Name.Local {
@@ -77,24 +106,87 @@ var (
 				if len(c.points) != 4 {
 					return errParamMismatch
 				}
-				c.icon.ViewBox.X = c.points[0]
-				c.icon.ViewBox.Y = c.points[1]
-				c.icon.ViewBox.W = c.points[2]
-				c.icon.ViewBox.H = c.points[3]
+				vbX, vbY = c.points[0], c.points[1]
+				vbW, vbH = c.points[2], c.points[3]
+				hasViewBox = true
 			case "width":
-				width, err = parseFloat(attr.Value, 64)
+				if root {
+					width, err = parseRootLength(attr.Value)
+				} else {
+					width, err = resolveLength(attr.Value, parentW)
+				}
+				hasWidth = true
 			case "height":
-				height, err = parseFloat(attr.Value, 64)
+				if root {
+					height, err = parseRootLength(attr.Value)
+				} else {
+					height, err = resolveLength(attr.Value, parentH)
+				}
+				hasHeight = true
+			case "x":
+				if !root {
+					x, err = resolveLength(attr.Value, parentW)
+				}
+			case "y":
+				if !root {
+					y, err = resolveLength(attr.Value, parentH)
+				}
 			}
 			if err != nil {
 				return err
 			}
 		}
-		if c.icon.ViewBox.W == 0 {
-			c.icon.ViewBox.W = width
+		if root {
+			c.icon.ViewBox.X = 0
+			c.icon.ViewBox.Y = 0
+			c.icon.ViewBox.W = 0
+			c.icon.ViewBox.H = 0
+			if hasViewBox {
+				c.icon.ViewBox.X = vbX
+				c.icon.ViewBox.Y = vbY
+				c.icon.ViewBox.W = vbW
+				c.icon.ViewBox.H = vbH
+			}
+			if c.icon.ViewBox.W == 0 {
+				c.icon.ViewBox.W = width
+			}
+			if c.icon.ViewBox.H == 0 {
+				c.icon.ViewBox.H = height
+			}
+			return nil
 		}
-		if c.icon.ViewBox.H == 0 {
-			c.icon.ViewBox.H = height
+		st := &c.states[len(c.states)-1]
+		st.savedViewBox = c.icon.ViewBox
+		st.hasSavedViewBox = true
+		// A viewport with no width or height takes the full parent
+		// viewport, the 100% the SVG specification defines as the default.
+		vw, vh := parentW, parentH
+		if hasWidth {
+			vw = width
+		}
+		if hasHeight {
+			vh = height
+		}
+		// Map the viewBox into the viewport with the default preserve-
+		// AspectRatio of xMidYMid meet, and place the viewport at x, y.
+		m := st.style.mAdder.M
+		if hasViewBox && vbW > 0 && vbH > 0 && vw > 0 && vh > 0 {
+			s := math.Min(vw/vbW, vh/vbH)
+			m = m.Translate(x+(vw-vbW*s)/2-vbX*s, y+(vh-vbH*s)/2-vbY*s).Scale(s, s)
+		} else {
+			m = m.Translate(x, y)
+		}
+		st.style.mAdder.M = m
+		// Children resolve percentages against the nested viewport: its
+		// viewBox where it has one, its viewport size where it does not.
+		c.icon.ViewBox.X = vbX
+		c.icon.ViewBox.Y = vbY
+		if hasViewBox {
+			c.icon.ViewBox.W = vbW
+			c.icon.ViewBox.H = vbH
+		} else {
+			c.icon.ViewBox.W = vw
+			c.icon.ViewBox.H = vh
 		}
 		return nil
 	}
@@ -104,20 +196,21 @@ var (
 	rectF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
 		var x, y, w, h, rx, ry float64
 		var err error
+		vbW, vbH := c.icon.ViewBox.W, c.icon.ViewBox.H
 		for _, attr := range attrs {
 			switch attr.Name.Local {
 			case "x":
-				x, err = parseFloat(attr.Value, 64)
+				x, err = resolveLength(attr.Value, vbW)
 			case "y":
-				y, err = parseFloat(attr.Value, 64)
+				y, err = resolveLength(attr.Value, vbH)
 			case "width":
-				w, err = parseFloat(attr.Value, 64)
+				w, err = resolveLength(attr.Value, vbW)
 			case "height":
-				h, err = parseFloat(attr.Value, 64)
+				h, err = resolveLength(attr.Value, vbH)
 			case "rx":
-				rx, err = parseFloat(attr.Value, 64)
+				rx, err = resolveLength(attr.Value, vbW)
 			case "ry":
-				ry, err = parseFloat(attr.Value, 64)
+				ry, err = resolveLength(attr.Value, vbH)
 			}
 			if err != nil {
 				return err
@@ -133,19 +226,20 @@ var (
 	circleF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
 		var cx, cy, rx, ry float64
 		var err error
+		vbW, vbH := c.icon.ViewBox.W, c.icon.ViewBox.H
 		for _, attr := range attrs {
 			switch attr.Name.Local {
 			case "cx":
-				cx, err = parseFloat(attr.Value, 64)
+				cx, err = resolveLength(attr.Value, vbW)
 			case "cy":
-				cy, err = parseFloat(attr.Value, 64)
+				cy, err = resolveLength(attr.Value, vbH)
 			case "r":
-				rx, err = parseFloat(attr.Value, 64)
+				rx, err = resolveLength(attr.Value, vbW)
 				ry = rx
 			case "rx":
-				rx, err = parseFloat(attr.Value, 64)
+				rx, err = resolveLength(attr.Value, vbW)
 			case "ry":
-				ry, err = parseFloat(attr.Value, 64)
+				ry, err = resolveLength(attr.Value, vbH)
 			}
 			if err != nil {
 				return err
@@ -161,16 +255,17 @@ var (
 	lineF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
 		var x1, x2, y1, y2 float64
 		var err error
+		vbW, vbH := c.icon.ViewBox.W, c.icon.ViewBox.H
 		for _, attr := range attrs {
 			switch attr.Name.Local {
 			case "x1":
-				x1, err = parseFloat(attr.Value, 64)
+				x1, err = resolveLength(attr.Value, vbW)
 			case "x2":
-				x2, err = parseFloat(attr.Value, 64)
+				x2, err = resolveLength(attr.Value, vbW)
 			case "y1":
-				y1, err = parseFloat(attr.Value, 64)
+				y1, err = resolveLength(attr.Value, vbH)
 			case "y2":
-				y2, err = parseFloat(attr.Value, 64)
+				y2, err = resolveLength(attr.Value, vbH)
 			}
 			if err != nil {
 				return err
@@ -187,10 +282,15 @@ var (
 
 	polylineF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
 		var err error
+		vbW, vbH := c.icon.ViewBox.W, c.icon.ViewBox.H
 		for _, attr := range attrs {
 			switch attr.Name.Local {
 			case "points":
-				err = c.GetPoints(attr.Value)
+				// The point scanner reads plain numbers only, so a percentage
+				// pair is resolved before it runs. Entries alternate the two
+				// reference dimensions: an x takes the viewport width, a y the
+				// height.
+				err = c.GetPoints(resolvePercentList(attr.Value, vbW, vbH))
 				if len(c.points)%2 != 0 {
 					return errors.New("polygon has odd number of points")
 				}
@@ -275,6 +375,7 @@ var (
 		tp := &textPath{side: "left", method: "align", lengthAdjust: "spacing"}
 		var d, path string
 		var err error
+		vbW := c.icon.ViewBox.W
 		for _, a := range attrs {
 			switch a.Name.Local {
 			case "d":
@@ -287,19 +388,20 @@ var (
 					tp.href = a.Value
 				}
 			case "startOffset":
-				v := strings.TrimSpace(a.Value)
-				if num, ok := strings.CutSuffix(v, "%"); ok {
-					tp.startOffset, err = parseFloat(num, 64)
-					tp.percent = true
-				} else {
-					tp.startOffset, err = parseFloat(v, 64)
-				}
+				// A percentage of startOffset is a fraction of the path's own
+				// length, which is not known until the path is drawn, so it is
+				// resolved there.
+				num, isPercent := cutPercent(a.Value)
+				tp.startOffset, err = parseFloat(num, 64)
+				tp.percent = isPercent
 			case "side":
 				tp.side = strings.ToLower(strings.TrimSpace(a.Value))
 			case "method":
 				tp.method = strings.ToLower(strings.TrimSpace(a.Value))
 			case "textLength":
-				tp.textLength, err = parseFloat(a.Value, 64)
+				// A percentage of textLength takes the viewport width, the
+				// reference a plain length takes.
+				tp.textLength, err = resolveLength(a.Value, vbW)
 				tp.hasTextLength = true
 			case "lengthAdjust":
 				tp.lengthAdjust = strings.ToLower(strings.TrimSpace(a.Value))
@@ -315,6 +417,62 @@ var (
 			tp.d = path
 		}
 		st.textPath = tp
+		return nil
+	}
+
+	textAreaF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		st := &c.states[len(c.states)-1]
+		st.inText = true
+		st.attr = attrs
+		vbW, vbH := c.icon.ViewBox.W, c.icon.ViewBox.H
+		ta := &textArea{align: alignStart, lineHeight: 1.2}
+		var err error
+		for _, a := range attrs {
+			switch a.Name.Local {
+			case "x":
+				ta.x, err = resolveLength(a.Value, vbW)
+			case "y":
+				ta.y, err = resolveLength(a.Value, vbH)
+			case "width":
+				if v := strings.TrimSpace(a.Value); v != "auto" {
+					ta.width, err = resolveLength(v, vbW)
+					ta.hasWidth = true
+				}
+			case "height":
+				if v := strings.TrimSpace(a.Value); v != "auto" {
+					ta.height, err = resolveLength(v, vbH)
+					ta.hasHeight = true
+				}
+			case "text-align":
+				ta.align = strings.ToLower(strings.TrimSpace(a.Value))
+			case "line-height":
+				// A bare number is a multiple of the font-size, and a
+				// percentage the same multiple; normal is the 1.2 default.
+				v := strings.ToLower(strings.TrimSpace(a.Value))
+				if v == "" || v == "normal" {
+					break
+				}
+				num, isPercent := cutPercent(v)
+				ta.lineHeight, err = parseFloat(num, 64)
+				if err == nil && isPercent {
+					ta.lineHeight /= 100
+				}
+			}
+			if err != nil {
+				return err
+			}
+		}
+		st.textArea = ta
+		c.textX, c.textY = ta.x, ta.y
+		return nil
+	}
+
+	// tbreak forces a line break in the enclosing text content. The break is
+	// recorded on the parent state, which owns the text being accumulated.
+	tbreakF svgFunc = func(c *IconCursor, attrs []xml.Attr) error {
+		if len(c.states) > 1 {
+			c.states[len(c.states)-2].text += textAreaBreak
+		}
 		return nil
 	}
 
@@ -444,7 +602,9 @@ var (
 						case "stop-color":
 							stop.StopColor, err = c.parseStopColor(value)
 						case "stop-opacity":
-							stop.Opacity, err = parseFloat(value, 64)
+							// A percentage is a fraction of full opacity, so it
+							// takes no viewport dimension as its reference.
+							stop.Opacity, err = resolveOpacity(value)
 						}
 						if err != nil {
 							return err
@@ -453,7 +613,9 @@ var (
 				case "stop-color":
 					stop.StopColor, err = c.parseStopColor(attr.Value)
 				case "stop-opacity":
-					stop.Opacity, err = parseFloat(attr.Value, 64)
+					// A percentage is a fraction of full opacity, so it takes no
+					// viewport dimension as its reference.
+					stop.Opacity, err = resolveOpacity(attr.Value)
 				}
 				if err != nil {
 					return err
@@ -468,9 +630,9 @@ var (
 		defer func() {
 			// On an error path the definition's states were pushed but
 			// never popped. Drop them so later elements inherit the
-			// correct style.
-			if len(c.states) > entry {
-				c.states = c.states[:entry]
+			// correct style, restoring any nested <svg> viewport.
+			for len(c.states) > entry {
+				c.popState()
 			}
 		}()
 		var (
@@ -478,14 +640,15 @@ var (
 			x, y float64
 			err  error
 		)
+		vbW, vbH := c.icon.ViewBox.W, c.icon.ViewBox.H
 		for _, attr := range attrs {
 			switch attr.Name.Local {
 			case "href":
 				href = attr.Value
 			case "x":
-				x, err = parseFloat(attr.Value, 64)
+				x, err = resolveLength(attr.Value, vbW)
 			case "y":
-				y, err = parseFloat(attr.Value, 64)
+				y, err = resolveLength(attr.Value, vbH)
 			}
 			if err != nil {
 				return err
@@ -523,7 +686,7 @@ var (
 		for _, def := range defs {
 			if def.Tag == "endg" {
 				// pop style
-				c.states = c.states[:len(c.states)-1]
+				c.popState()
 				continue
 			}
 			if err = c.PushState(def.Tag, def.Attrs); err != nil {
@@ -553,7 +716,7 @@ var (
 			}
 			if def.Tag != "g" {
 				// pop style
-				c.states = c.states[:len(c.states)-1]
+				c.popState()
 			}
 		}
 		return nil
@@ -575,21 +738,41 @@ func (cursor *IconCursor) writeText(st *state) (err error) {
 		return
 	}
 	tx, ty := cursor.textX, cursor.textY
+	vbW, vbH := cursor.icon.ViewBox.W, cursor.icon.ViewBox.H
 	kerning := true
 	letterSpacing := 0.0
 	fontSize := 12.0
+	// xml:space="preserve" keeps runs of white space as written; the default
+	// collapses them. A <textArea> always wraps at word boundaries, so it
+	// does not honor the attribute.
+	preserve := false
 	var rotateList, dxList, dyList []float64
+
+	// A letter-spacing percentage resolves against the computed font-size,
+	// which a font-size attr may set after letter-spacing in st.attr, so
+	// font-size is resolved before the attribute loop. A font-size percentage
+	// resolves against the inherited font-size, not the viewport; parent attrs
+	// precede the span's own in st.attr, so fontSize holds the inherited value
+	// as each is resolved.
+	for _, a := range st.attr {
+		if a.Name.Local == "font-size" {
+			fontSize, err = resolveLength(a.Value, fontSize)
+			if err != nil {
+				return err
+			}
+		}
+	}
 
 	for _, a := range st.attr {
 		switch a.Name.Local {
 		case "x":
-			tx, err = parseFloat(a.Value, 64)
+			tx, err = resolveLength(a.Value, vbW)
 		case "y":
-			ty, err = parseFloat(a.Value, 64)
+			ty, err = resolveLength(a.Value, vbH)
 		case "dx":
-			dxList, err = ReadFloatList(a.Value)
+			dxList, err = resolveLengthList(a.Value, vbW)
 		case "dy":
-			dyList, err = ReadFloatList(a.Value)
+			dyList, err = resolveLengthList(a.Value, vbH)
 		case "rotate":
 			rotateList, err = ReadFloatList(a.Value)
 		case "font-kerning":
@@ -597,10 +780,13 @@ func (cursor *IconCursor) writeText(st *state) (err error) {
 			if v == "none" || v == "false" || v == "no" || v == "0" {
 				kerning = false
 			}
-		case "font-size":
-			fontSize, err = parseFloat(a.Value, 64)
 		case "letter-spacing":
-			letterSpacing, err = parseFloat(a.Value, 64)
+			// A percentage resolves against the computed font-size, not the
+			// viewport; the scale below converts the result to user units.
+			letterSpacing, err = resolveLength(a.Value, fontSize)
+		case "space":
+			preserve = (a.Name.Space == "xml" || a.Name.Space == xmlSpaceNS) &&
+				strings.TrimSpace(a.Value) == "preserve"
 		}
 		if err != nil {
 			return err
@@ -622,7 +808,12 @@ func (cursor *IconCursor) writeText(st *state) (err error) {
 	curStyle := st.style
 	fontIndex := min(curStyle.fontIndex, len(cursor.fonts)-1)
 
-	var allPaths rasterx.Path
+	if st.textArea != nil {
+		cursor.writeTextArea(st, raw, scale, letterSpacing, kerning, fontIndex)
+		cursor.textX, cursor.textY = tx, ty
+		return
+	}
+
 	posX, posY := tx, ty
 
 	if len(dxList) == 0 {
@@ -636,9 +827,10 @@ func (cursor *IconCursor) writeText(st *state) (err error) {
 	}
 
 	if len(raw) > 0 {
-		// Collapse runs of white space, as xml:space="default" requires.
-		text := strings.Join(strings.Fields(raw), " ")
-		if text != "" {
+		text := raw
+		if !preserve {
+			// Collapse runs of white space, as xml:space="default" requires.
+			text = strings.Join(strings.Fields(raw), " ")
 			// A span keeps one boundary space so it stays separated from its
 			// siblings; the text run itself is trimmed at its start. A trailing
 			// space only advances the pen, which is discarded at the run's end.
@@ -648,50 +840,191 @@ func (cursor *IconCursor) writeText(st *state) (err error) {
 			if raw[len(raw)-1] <= ' ' {
 				text += " "
 			}
+		}
+		// A run with nothing to draw skips the glyph loop entirely; a
+		// preserved run of white space still advances the pen.
+		if text != "" {
 			if st.textPath != nil {
 				cursor.writeTextPath(st, text, scale, letterSpacing, kerning, fontIndex)
 				cursor.textX, cursor.textY = posX, posY
 				return
 			}
+			posX, posY = cursor.drawTextRun(st, text, scale, letterSpacing, 0, kerning, fontIndex,
+				posX, posY, dxList, dyList, rotateList, 0)
 		}
-
-		dxIdx, dyIdx, rotateIdx := 0, 0, 0
-		lastGName := ""
-		for i, r := range text {
-			dx := dxList[dxIdx]
-			dy := dyList[dyIdx]
-			rotate := rotateList[rotateIdx]
-
-			if dxIdx < len(dxList)-1 {
-				dxIdx++
-			}
-			if dyIdx < len(dyList)-1 {
-				dyIdx++
-			}
-			if rotateIdx < len(rotateList)-1 {
-				rotateIdx++
-			}
-
-			m := rasterx.Identity.Translate(posX+dx, posY+dy).Rotate(rotate*math.Pi/180).Scale(scale, scale)
-			gname, p, advance := cursor.fonts[fontIndex].RuneToPaths(r, lastGName, m, kerning)
-			lastGName = gname
-
-			if len(p) > 0 {
-				allPaths = append(allPaths, p...)
-			}
-
-			posX += float64(advance.X) / 64 * scale
-			posY += float64(advance.Y) / 64 * scale
-
-			if i < len(text)-1 {
-				posX += letterSpacing
-			}
-		}
-
-		cursor.icon.SVGPaths = append(cursor.icon.SVGPaths, SvgPath{curStyle, allPaths})
 	}
 	cursor.textX, cursor.textY = posX, posY
 	return
+}
+
+// drawTextRun renders text from posX, posY, stepping through the per-glyph dx,
+// dy and rotate lists, and returns the advanced pen position. A positive maxX
+// drops the glyphs that would extend past it. wordSpacing widens every space,
+// which is how a justified line is stretched.
+func (cursor *IconCursor) drawTextRun(st *state, text string, scale, letterSpacing, wordSpacing float64,
+	kerning bool, fontIndex int, posX, posY float64,
+	dxList, dyList, rotateList []float64, maxX float64) (float64, float64) {
+	var allPaths rasterx.Path
+	dxIdx, dyIdx, rotateIdx := 0, 0, 0
+	lastGName := ""
+	for i, r := range text {
+		dx, dy, rotate := 0.0, 0.0, 0.0
+		if len(dxList) > 0 {
+			dx = dxList[dxIdx]
+			if dxIdx < len(dxList)-1 {
+				dxIdx++
+			}
+		}
+		if len(dyList) > 0 {
+			dy = dyList[dyIdx]
+			if dyIdx < len(dyList)-1 {
+				dyIdx++
+			}
+		}
+		if len(rotateList) > 0 {
+			rotate = rotateList[rotateIdx]
+			if rotateIdx < len(rotateList)-1 {
+				rotateIdx++
+			}
+		}
+
+		m := rasterx.Identity.Translate(posX+dx, posY+dy).Rotate(rotate*math.Pi/180).Scale(scale, scale)
+		gname, p, advance, kern := cursor.fonts[fontIndex].runeToPaths(r, lastGName, m, kerning)
+		lastGName = gname
+		// Drop a glyph that would extend past the right edge rather than
+		// letting it overhang the box. The advance carries the kern
+		// adjustment and the glyph's own width, so a kerned pair is not
+		// dropped for room it no longer needs.
+		if maxX > 0 && posX+float64(advance.X)/64*scale > maxX {
+			break
+		}
+		cursor.noteRune(fontIndex, r)
+
+		if cursor.recordGlyphs {
+			if gname != "" {
+				cursor.glyphs = append(cursor.glyphs, glyphPlacement{
+					fontIndex, gname, m.Translate(float64(kern)/64, 0)})
+			}
+		} else if len(p) > 0 {
+			allPaths = append(allPaths, p...)
+		}
+
+		posX += float64(advance.X) / 64 * scale
+		posY += float64(advance.Y) / 64 * scale
+
+		if r == ' ' {
+			posX += wordSpacing
+		}
+		if i < len(text)-1 {
+			posX += letterSpacing
+		}
+	}
+
+	if len(allPaths) > 0 {
+		cursor.icon.SVGPaths = append(cursor.icon.SVGPaths, SvgPath{st.style, allPaths})
+	}
+	return posX, posY
+}
+
+// textAreaLine is one laid-out line of a <textArea>. last marks the final line
+// of its paragraph, which justify leaves unstretched.
+type textAreaLine struct {
+	text string
+	last bool
+}
+
+// textWidth returns the advance width of s at the given scale, kern pairs and
+// letter-spacing included, as drawTextRun advances the pen.
+func (cursor *IconCursor) textWidth(s string, scale, letterSpacing float64, kerning bool, fontIndex int) float64 {
+	font := &cursor.fonts[fontIndex]
+	sum, n := 0.0, 0
+	lastG := ""
+	for _, r := range s {
+		if g, ok := font.GlyphForRune(r); ok {
+			if len(lastG) > 0 && kerning {
+				if k, ok := font.KernTable[lastG+":"+g.Name]; ok {
+					sum += float64(k) / 64 * scale
+				}
+			}
+			sum += float64(g.Width) / 64 * scale
+			lastG = g.Name
+		}
+		n++
+	}
+	if n > 1 {
+		sum += letterSpacing * float64(n-1)
+	}
+	return sum
+}
+
+// textAreaLines breaks raw into the lines a <textArea> renders. A forced break
+// starts a new line, and a positive width wraps at word boundaries.
+func (cursor *IconCursor) textAreaLines(raw string, width, scale, letterSpacing float64, kerning bool, fontIndex int) []textAreaLine {
+	var lines []textAreaLine
+	for _, para := range strings.Split(raw, textAreaBreak) {
+		words := strings.Fields(para)
+		if len(words) == 0 {
+			lines = append(lines, textAreaLine{last: true})
+			continue
+		}
+		line := words[0]
+		for _, w := range words[1:] {
+			if width <= 0 || cursor.textWidth(line+" "+w, scale, letterSpacing, kerning, fontIndex) <= width {
+				line += " " + w
+				continue
+			}
+			lines = append(lines, textAreaLine{text: line})
+			line = w
+		}
+		lines = append(lines, textAreaLine{text: line, last: true})
+	}
+	return lines
+}
+
+// writeTextArea lays a <textArea> run out in wrapped lines inside its box.
+// Lines past the box height and glyphs past its width are not rendered.
+func (cursor *IconCursor) writeTextArea(st *state, raw string, scale, letterSpacing float64,
+	kerning bool, fontIndex int) {
+	ta := st.textArea
+	maxX := 0.0
+	if ta.hasWidth {
+		maxX = ta.x + ta.width
+	}
+	// The em in user units is the font's units-per-em at the glyph scale, not
+	// the font-size: glyph outlines are 26.6 fixed point, so a font unit is
+	// 1/64 of a user unit before scale is applied. Using the font-size here
+	// spaces the lines too far apart whenever units-per-em is not 64*fontSize.
+	lineHeight := ta.lineHeight * float64(cursor.fonts[fontIndex].UnitsPerEm) / 64 * scale
+	for i, line := range cursor.textAreaLines(raw, ta.width, scale, letterSpacing, kerning, fontIndex) {
+		if ta.hasHeight && float64(i)*lineHeight >= ta.height {
+			break
+		}
+		if line.text == "" {
+			continue
+		}
+		x, wordSpacing := ta.x, 0.0
+		if ta.hasWidth {
+			slack := ta.width - cursor.textWidth(line.text, scale, letterSpacing, kerning, fontIndex)
+			switch ta.align {
+			case alignEnd, alignRight:
+				x += slack
+			case alignCenter:
+				x += slack / 2
+			case alignJustify:
+				if gaps := strings.Count(line.text, " "); gaps > 0 && !line.last {
+					wordSpacing = slack / float64(gaps)
+				}
+			}
+		}
+		clip := maxX
+		if wordSpacing > 0 {
+			// A stretched line ends exactly at the box edge, so clipping it
+			// would only risk dropping its last glyph to rounding.
+			clip = 0
+		}
+		cursor.drawTextRun(st, line.text, scale, letterSpacing, wordSpacing, kerning, fontIndex,
+			x, ta.y+float64(i)*lineHeight, nil, nil, nil, clip)
+	}
 }
 func (c *IconCursor) textPathGeometry(tp *textPath) rasterx.Path {
 	if tp.d != "" {
@@ -901,9 +1234,17 @@ func (cursor *IconCursor) writeTextPath(st *state, text string, scale, letterSpa
 		angle := math.Atan2(ty, tx)
 		m := rasterx.Identity.Translate(px, py).Rotate(angle).
 			Scale(scale*glyphScale, scale)
-		gname, p, _ := font.RuneToPaths(r, lastGName, m, kerning)
+		gname, p, _, kern := font.runeToPaths(r, lastGName, m, kerning)
 		lastGName = gname
-		allPaths = append(allPaths, p...)
+		cursor.noteRune(fontIndex, r)
+		if cursor.recordGlyphs {
+			if gname != "" {
+				cursor.glyphs = append(cursor.glyphs, glyphPlacement{
+					fontIndex, gname, m.Translate(float64(kern)/64, 0)})
+			}
+		} else {
+			allPaths = append(allPaths, p...)
+		}
 	}
 	if len(allPaths) > 0 {
 		cursor.icon.SVGPaths = append(cursor.icon.SVGPaths, SvgPath{st.style, allPaths})

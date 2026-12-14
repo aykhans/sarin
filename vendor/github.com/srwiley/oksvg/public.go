@@ -46,6 +46,7 @@ func (cursor *IconCursor) ReadIconStream(stream io.Reader, errMode ...ErrorMode)
 	icon := cursor.icon
 	cursor.activeUses = nil
 	cursor.useExpansions = 0
+	cursor.rootSvgSeen = false
 	if len(errMode) > 0 {
 		cursor.ErrorMode = errMode[0]
 	}
@@ -59,52 +60,8 @@ func (cursor *IconCursor) ReadIconStream(stream io.Reader, errMode ...ErrorMode)
 			}
 			return icon, err
 		}
-		state := cursor.states[len(cursor.states)-1]
-		// Inspect the type of the XML token
-		switch se := t.(type) {
-		case xml.StartElement:
-			// Reads all recognized style attributes from the start element
-			// and places it on top of the styleStack
-			err = cursor.PushState(se.Name.Local, se.Attr)
-			if err != nil {
-				return icon, err
-			}
-			err = cursor.readStartElement(se)
-			if err != nil {
-				return icon, err
-			}
-		case xml.EndElement:
-			switch se.Name.Local {
-			case "g":
-				if state.inDefs {
-					cursor.currentDef = append(cursor.currentDef, definition{
-						Tag: "endg",
-					})
-				}
-			case "title":
-				icon.Titles = append(icon.Titles, state.text)
-			case "desc":
-				icon.Descriptions = append(icon.Descriptions, state.text)
-			case "style":
-				icon.classes, err = parseClasses(state.text)
-				if err != nil {
-					return icon, err
-				}
-			case "text", "tspan", "textPath":
-				err := cursor.writeText(&cursor.states[len(cursor.states)-1])
-				if err != nil {
-					return icon, err
-				}
-			case "defs":
-				if len(cursor.currentDef) > 0 {
-					cursor.icon.Defs[cursor.currentDef[0].ID] = cursor.currentDef
-					cursor.currentDef = make([]definition, 0)
-				}
-			}
-			// pop state
-			cursor.states = cursor.states[:len(cursor.states)-1]
-		case xml.CharData:
-			cursor.states[len(cursor.states)-1].text += string(se)
+		if err := cursor.readToken(t); err != nil {
+			return icon, err
 		}
 	}
 	return icon, nil
