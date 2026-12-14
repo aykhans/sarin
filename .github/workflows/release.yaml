@@ -8,14 +8,6 @@ permissions:
   contents: write
 
 jobs:
-  nix:
-    name: Verify Nix package
-    uses: ./.github/workflows/nix.yaml
-    permissions:
-      contents: read
-    with:
-      ref: ${{ github.ref }}
-
   # Gate: the tag must come from main, agree with the pre-release flag, and match
   # the hand-bumped version in nix/package.nix.
   version:
@@ -74,7 +66,7 @@ jobs:
 
   build:
     name: Build binaries
-    needs: [nix, version]
+    needs: version
     runs-on: ubuntu-latest
 
     steps:
@@ -83,34 +75,29 @@ jobs:
         with:
           ref: ${{ github.ref }}
 
-      - name: Set build metadata
-        run: |
-          echo "VERSION=$(git describe --tags --always)" >> $GITHUB_ENV
-          echo "GIT_COMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
-          echo "GO_VERSION=$(sed -n 's/^go //p' go.mod)" >> $GITHUB_ENV
-
-      - name: Set up Go
-        uses: actions/setup-go@v7
+      - uses: cachix/install-nix-action@v32
         with:
-          go-version-file: go.mod
-          cache: true
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build binaries
+        shell: nix develop --command bash -e {0}
         run: |
-          LDFLAGS="-X 'go.aykhans.me/sarin/internal/version.Version=${{ env.VERSION }}' \
-                   -X 'go.aykhans.me/sarin/internal/version.GitCommit=${{ env.GIT_COMMIT }}' \
-                   -X 'go.aykhans.me/sarin/internal/version.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)' \
+          # The commit date, so a rebuild of the same commit is byte-identical.
+          BUILD_DATE="$(TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-X 'go.aykhans.me/sarin/internal/version.Version=$(git describe --tags --always)' \
+                   -X 'go.aykhans.me/sarin/internal/version.GitCommit=$(git rev-parse HEAD)' \
+                   -X 'go.aykhans.me/sarin/internal/version.BuildDate=$BUILD_DATE' \
                    -X 'go.aykhans.me/sarin/internal/version.GoVersion=$(go version)' \
                    -s -w"
 
-          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -ldflags "$LDFLAGS" -o ./sarin-linux-amd64 ./cmd/cli/main.go
-          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -ldflags "$LDFLAGS" -o ./sarin-linux-arm64 ./cmd/cli/main.go
-          CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -ldflags "$LDFLAGS" -o ./sarin-freebsd-amd64 ./cmd/cli/main.go
-          CGO_ENABLED=0 GOOS=freebsd GOARCH=arm64 go build -ldflags "$LDFLAGS" -o ./sarin-freebsd-arm64 ./cmd/cli/main.go
-          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -ldflags "$LDFLAGS" -o ./sarin-darwin-amd64 ./cmd/cli/main.go
-          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -ldflags "$LDFLAGS" -o ./sarin-darwin-arm64 ./cmd/cli/main.go
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "$LDFLAGS" -o ./sarin-windows-amd64.exe ./cmd/cli/main.go
-          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -ldflags "$LDFLAGS" -o ./sarin-windows-arm64.exe ./cmd/cli/main.go
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS" -o ./sarin-linux-amd64 ./cmd/cli
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags "$LDFLAGS" -o ./sarin-linux-arm64 ./cmd/cli
+          CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS" -o ./sarin-freebsd-amd64 ./cmd/cli
+          CGO_ENABLED=0 GOOS=freebsd GOARCH=arm64 go build -trimpath -ldflags "$LDFLAGS" -o ./sarin-freebsd-arm64 ./cmd/cli
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS" -o ./sarin-darwin-amd64 ./cmd/cli
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags "$LDFLAGS" -o ./sarin-darwin-arm64 ./cmd/cli
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS" -o ./sarin-windows-amd64.exe ./cmd/cli
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "$LDFLAGS" -o ./sarin-windows-arm64.exe ./cmd/cli
 
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v3
@@ -118,38 +105,94 @@ jobs:
           tag_name: ${{ github.ref_name }}
           files: ./sarin-*
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
+  # Each architecture builds natively, so nothing runs under QEMU.
+  image:
+    name: Build image (${{ matrix.arch }})
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+
+      - uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build image
+        run: |
+          nix build .#docker --out-link image --print-build-logs
+          cp --dereference image "sarin-image-${{ matrix.arch }}.tar.gz"
+
+      - name: Smoke test image
+        run: |
+          docker load < image
+          docker run --rm "sarin:v$(nix eval --raw .#default.version)" --version
+
+      - name: Upload image
+        uses: actions/upload-artifact@v7
+        with:
+          name: image-${{ matrix.arch }}
+          path: sarin-image-${{ matrix.arch }}.tar.gz
+          # Already gzipped by Nix.
+          compression-level: 0
+          retention-days: 1
+
+  publish-image:
+    name: Push Docker image
+    needs: [build, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      IMAGE: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/sarin
+      TAG: ${{ github.ref_name }}
+      PRERELEASE: ${{ github.event.release.prerelease }}
+
+    steps:
+      - name: Download images
+        uses: actions/download-artifact@v8
+        with:
+          pattern: image-*
+          merge-multiple: true
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: printf '%s' "$DOCKERHUB_TOKEN" | podman login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin
 
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: |
-            VERSION=${{ env.VERSION }}
-            GIT_COMMIT=${{ env.GIT_COMMIT }}
-            GO_VERSION=${{ env.GO_VERSION }}
+      # podman reads each image's architecture from its config to fill in the index.
+      - name: Push multi-arch image
+        run: |
+          podman manifest create sarin
+          for archive in sarin-image-*.tar.gz; do
+            podman manifest add sarin "docker-archive:$archive"
+          done
+          podman manifest inspect sarin
+
+          podman manifest push --all sarin "docker://$IMAGE:$TAG"
           # A pre-release must not take over the tag people get by default.
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/sarin:${{ env.VERSION }}
-            ${{ !github.event.release.prerelease && format('{0}/sarin:latest', secrets.DOCKERHUB_USERNAME) || '' }}
+          if [ "$PRERELEASE" != "true" ]; then
+            podman manifest push --all sarin "docker://$IMAGE:latest"
+          fi
 
   # Moving pointer at the newest stable release, so flake users can follow
   # releases instead of main. Fast-forward only.
   release-branch:
     name: Advance release branch
-    needs: build
+    needs: [build, publish-image]
     if: ${{ !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     permissions:
