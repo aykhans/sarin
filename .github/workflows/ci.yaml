@@ -14,7 +14,7 @@ on:
       - "nix/**"
       - "flake.nix"
       - "flake.lock"
-      - ".github/workflows/ci.yaml"
+      - ".github/workflows/**"
 
 permissions:
   contents: read
@@ -57,6 +57,9 @@ jobs:
             exit 1
           fi
 
+      - name: actionlint
+        run: nix run --inputs-from . nixpkgs#actionlint
+
       - name: nix build
         run: nix build .#default --no-link --print-build-logs
 
@@ -64,4 +67,11 @@ jobs:
         run: |
           nix build .#docker --out-link image --print-build-logs
           docker load < image
-          docker run --rm "sarin:v$(nix eval --raw .#default.version)" --version
+          docker run --rm --user nonroot "sarin:v$(nix eval --raw .#default.version)" --version
+
+      - name: image index
+        run: |
+          podman manifest create sarin
+          podman manifest add sarin docker-archive:image
+          podman manifest inspect sarin | jq -e '[.manifests[].platform | "\(.os)/\(.architecture)"] == ["linux/amd64"]'
+          podman manifest push --all sarin "oci:$RUNNER_TEMP/sarin-oci"

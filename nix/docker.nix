@@ -11,15 +11,22 @@ dockerTools.buildLayeredImage {
   tag = "v${sarin.version}";
   inherit created;
 
-  # Linked into the image root, giving /bin/sarin and /etc/ssl/certs.
+  # Linked into the image root, giving /bin/sarin, /etc/ssl/certs and /etc/passwd.
   contents = [
     sarin
     cacert
+    # The users the old distroless image had, so --user nonroot keeps working.
+    (dockerTools.fakeNss.override {
+      extraPasswdLines = [ "nonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin" ];
+      extraGroupLines = [ "nonroot:x:65532:" ];
+    })
   ];
 
-  # /tmp for -w log files.
-  extraCommands = ''
+  # /tmp for -w log files, and a home owned by nonroot.
+  fakeRootCommands = ''
     mkdir -m 1777 tmp
+    mkdir -p -m 700 home/nonroot
+    chown 65532:65532 home/nonroot
   '';
 
   config = {
