@@ -5,7 +5,8 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   };
 
-  outputs = { self, nixpkgs }:
+  outputs =
+    { self, nixpkgs }:
     let
       inherit (nixpkgs) lib;
 
@@ -26,11 +27,25 @@
       buildDate = "${s 0 4}-${s 4 2}-${s 6 2}T${s 8 2}:${s 10 2}:${s 12 2}Z";
     in
     {
-      packages = forAllSystems (pkgs: {
-        default = pkgs.callPackage ./nix/package.nix {
-          inherit rev buildDate;
-        };
-      });
+      packages = forAllSystems (
+        pkgs:
+        let
+          sarin = pkgs.callPackage ./nix/package.nix {
+            inherit rev buildDate;
+          };
+        in
+        {
+          # nix build
+          default = sarin;
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          # nix build .#docker && docker load < result
+          docker = pkgs.callPackage ./nix/docker.nix {
+            inherit sarin;
+            created = buildDate;
+          };
+        }
+      );
 
       # nix run github:aykhans/sarin/release -- <args>
       apps = forAllSystems (pkgs: {
@@ -41,11 +56,37 @@
         };
       });
 
+      # nix develop
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = [ pkgs.go_1_27 pkgs.golangci-lint pkgs.go-task ];
+          packages = [
+            pkgs.go_1_27
+            pkgs.golangci-lint
+          ];
         };
       });
+
+      # nix fmt
+      formatter = forAllSystems (
+        pkgs:
+        pkgs.writeShellApplication {
+          name = "sarin-fmt";
+          runtimeInputs = [
+            pkgs.go_1_27
+            pkgs.golangci-lint
+            pkgs.git
+          ];
+          # Runs from the repo root, whatever files nix fmt passes.
+          text = ''
+            cd "$(git rev-parse --show-toplevel)"
+            go mod tidy
+            go mod vendor
+            golangci-lint fmt
+            go fix ./...
+            golangci-lint run
+          '';
+        }
+      );
 
       # For downstream flakes: inputs.sarin.overlays.default
       overlays.default = final: _prev: {
