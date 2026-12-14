@@ -1,3 +1,7 @@
 /testdata/*.png
+/testdata/*.svg
 .vscode/settings.json
 .abacusai/*
+.clinerules
+go.work
+go.work.sum
