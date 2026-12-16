@@ -14,14 +14,11 @@ import (
 
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/glamour/v2"
-	"charm.land/glamour/v2/styles"
 	"charm.land/lipgloss/v2"
 	"go.aykhans.me/sarin/internal/sarin"
 	"go.aykhans.me/sarin/internal/script"
 	"go.aykhans.me/sarin/internal/types"
 	"go.aykhans.me/sarin/internal/version"
-	"go.aykhans.me/utils/common"
 	utilsErr "go.aykhans.me/utils/errors"
 	"go.yaml.in/yaml/v4"
 )
@@ -265,27 +262,10 @@ func (config Config) Print(ctx context.Context, stopCtrl *sarin.StopController) 
 		os.Exit(0)
 	}
 
-	style := styles.TokyoNightStyleConfig
-	style.Document.Margin = common.ToPtr[uint](0)
-	style.CodeBlock.Margin = common.ToPtr[uint](0)
-
-	renderer, err := glamour.NewTermRenderer(
-		glamour.WithStyles(style),
-		glamour.WithWordWrap(0),
-	)
-	if err != nil {
-		fmt.Fprint(os.Stderr, lipgloss.Sprintln(StyleRed.Render(err.Error())))
-		os.Exit(1)
-	}
-
-	content, err := renderer.Render("```yaml\n" + string(configYAML) + "```")
-	if err != nil {
-		fmt.Fprint(os.Stderr, lipgloss.Sprintln(StyleRed.Render(err.Error())))
-		os.Exit(1)
-	}
+	content := highlightYAML(strings.Trim(string(configYAML), "\n"))
 
 	p := tea.NewProgram(
-		printConfigModel{content: strings.Trim(content, "\n"), rawContent: configYAML, stop: stopCtrl.Stop},
+		printConfigModel{content: content, rawContent: configYAML, stop: stopCtrl.Stop},
 		tea.WithoutSignalHandler(),
 	)
 

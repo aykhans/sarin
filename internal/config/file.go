@@ -383,7 +383,8 @@ func yamlErrorText(loadError *yaml.LoadError) string {
 		fmt.Fprintf(&builder, "line %d: ", loadError.Mark.Line)
 	}
 	if loadError.ContextMsg != "" {
-		builder.WriteString(loadError.ContextMsg + ": ")
+		builder.WriteString(loadError.ContextMsg)
+		builder.WriteString(": ")
 	}
 	builder.WriteString(yamlErrorMessage(loadError.Message))
 
