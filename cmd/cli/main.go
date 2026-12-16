@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"charm.land/lipgloss/v2"
 	"go.aykhans.me/sarin/internal/config"
@@ -25,9 +27,16 @@ func main() {
 	combinedConfig.SetDefaults()
 
 	if *combinedConfig.ShowConfig {
-		if !combinedConfig.Print(ctx, stopCtrl) {
-			return
-		}
+		// Printing has nothing to clean up, so a signal may kill it even mid-write to a stuck terminal.
+		signal.Reset(syscall.SIGINT, syscall.SIGTERM)
+		_ = utilsErr.MustHandle(combinedConfig.Print(),
+			utilsErr.OnType(func(err types.ConfigPrintError) error {
+				fmt.Fprint(os.Stderr, lipgloss.Sprintln(config.StyleRed.Render("[CONFIG] ")+err.Error()))
+				os.Exit(1)
+				return nil
+			}),
+		)
+		return
 	}
 
 	_ = utilsErr.MustHandle(combinedConfig.Validate(ctx),

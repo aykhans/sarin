@@ -29,6 +29,8 @@ type FieldParseError struct {
 	Err   error
 }
 
+var _ error = FieldParseError{}
+
 func NewFieldParseError(field string, value string, err error) FieldParseError {
 	if err == nil {
 		err = errNoError
@@ -47,6 +49,8 @@ func (e FieldParseError) Unwrap() error {
 type FieldParseErrors struct {
 	Errors []FieldParseError
 }
+
+var _ error = FieldParseErrors{}
 
 func NewFieldParseErrors(fieldParseErrors []FieldParseError) FieldParseErrors {
 	return FieldParseErrors{fieldParseErrors}
@@ -77,6 +81,8 @@ type FieldValidationError struct {
 	Err   error
 }
 
+var _ error = FieldValidationError{}
+
 func NewFieldValidationError(field string, value string, err error) FieldValidationError {
 	if err == nil {
 		err = errNoError
@@ -95,6 +101,8 @@ func (e FieldValidationError) Unwrap() error {
 type FieldValidationErrors struct {
 	Errors []FieldValidationError
 }
+
+var _ error = FieldValidationErrors{}
 
 func NewFieldValidationErrors(fieldValidationErrors []FieldValidationError) FieldValidationErrors {
 	return FieldValidationErrors{fieldValidationErrors}
@@ -123,6 +131,8 @@ type UnmarshalError struct {
 	error error
 }
 
+var _ error = UnmarshalError{}
+
 func NewUnmarshalError(err error) UnmarshalError {
 	if err == nil {
 		err = errNoError
@@ -145,6 +155,8 @@ type FileReadError struct {
 	Err  error
 }
 
+var _ error = FileReadError{}
+
 func NewFileReadError(path string, err error) FileReadError {
 	if err == nil {
 		err = errNoError
@@ -164,6 +176,8 @@ type HTTPFetchError struct {
 	URL string
 	Err error
 }
+
+var _ error = HTTPFetchError{}
 
 func NewHTTPFetchError(url string, err error) HTTPFetchError {
 	if err == nil {
@@ -186,6 +200,8 @@ type HTTPStatusError struct {
 	Status     string
 }
 
+var _ error = HTTPStatusError{}
+
 func NewHTTPStatusError(url string, statusCode int, status string) HTTPStatusError {
 	return HTTPStatusError{url, statusCode, status}
 }
@@ -198,6 +214,8 @@ type URLParseError struct {
 	URL string
 	Err error
 }
+
+var _ error = URLParseError{}
 
 func NewURLParseError(url string, err error) URLParseError {
 	if err == nil {
@@ -227,6 +245,8 @@ type JSONObjectKeyError struct {
 	Value any
 }
 
+var _ error = JSONObjectKeyError{}
+
 func NewJSONObjectKeyError(index int, value any) JSONObjectKeyError {
 	return JSONObjectKeyError{Index: index, Value: value}
 }
@@ -238,6 +258,8 @@ func (e JSONObjectKeyError) Error() string {
 type JSONEncodeError struct {
 	Err error
 }
+
+var _ error = JSONEncodeError{}
 
 func NewJSONEncodeError(err error) JSONEncodeError {
 	if err == nil {
@@ -258,6 +280,8 @@ type TemplateParseError struct {
 	Err error
 }
 
+var _ error = TemplateParseError{}
+
 func NewTemplateParseError(err error) TemplateParseError {
 	if err == nil {
 		err = errNoError
@@ -276,6 +300,8 @@ func (e TemplateParseError) Unwrap() error {
 type TemplateRenderError struct {
 	Err error
 }
+
+var _ error = TemplateRenderError{}
 
 func NewTemplateRenderError(err error) TemplateRenderError {
 	if err == nil {
@@ -298,6 +324,8 @@ type CLIUnexpectedArgsError struct {
 	Args []string
 }
 
+var _ error = CLIUnexpectedArgsError{}
+
 func NewCLIUnexpectedArgsError(args []string) CLIUnexpectedArgsError {
 	return CLIUnexpectedArgsError{args}
 }
@@ -313,6 +341,8 @@ type ConfigFileError struct {
 	Path  string
 	error error
 }
+
+var _ error = ConfigFileError{}
 
 func NewConfigFileError(path string, err error) ConfigFileError {
 	if err == nil {
@@ -333,6 +363,8 @@ type ConfigFileReadError struct {
 	error error
 }
 
+var _ error = ConfigFileReadError{}
+
 func NewConfigFileReadError(err error) ConfigFileReadError {
 	if err == nil {
 		err = errNoError
@@ -348,6 +380,29 @@ func (e ConfigFileReadError) Unwrap() error {
 	return e.error
 }
 
+// ======================================== Config Print ========================================
+
+type ConfigPrintError struct {
+	error error
+}
+
+var _ error = ConfigPrintError{}
+
+func NewConfigPrintError(err error) ConfigPrintError {
+	if err == nil {
+		err = errNoError
+	}
+	return ConfigPrintError{err}
+}
+
+func (e ConfigPrintError) Error() string {
+	return "Config print error: " + e.error.Error()
+}
+
+func (e ConfigPrintError) Unwrap() error {
+	return e.error
+}
+
 // ======================================== Proxy ========================================
 
 var ErrProxyNoContextDialer = errors.New("SOCKS5 dialer does not support timeouts")
@@ -355,6 +410,8 @@ var ErrProxyNoContextDialer = errors.New("SOCKS5 dialer does not support timeout
 type ProxyUnsupportedSchemeError struct {
 	Scheme string
 }
+
+var _ error = ProxyUnsupportedSchemeError{}
 
 func NewProxyUnsupportedSchemeError(scheme string) ProxyUnsupportedSchemeError {
 	return ProxyUnsupportedSchemeError{scheme}
@@ -387,6 +444,8 @@ type ProxyConnectError struct {
 	Status string
 }
 
+var _ error = ProxyConnectError{}
+
 func NewProxyConnectError(status string) ProxyConnectError {
 	return ProxyConnectError{status}
 }
@@ -398,6 +457,8 @@ func (e ProxyConnectError) Error() string {
 type ProxyResolveError struct {
 	Host string
 }
+
+var _ error = ProxyResolveError{}
 
 func NewProxyResolveError(host string) ProxyResolveError {
 	return ProxyResolveError{host}
@@ -411,6 +472,8 @@ type ProxyDialError struct {
 	Proxy string
 	Err   error
 }
+
+var _ error = ProxyDialError{}
 
 func NewProxyDialError(proxy string, err error) ProxyDialError {
 	if err == nil {
@@ -450,6 +513,8 @@ type ScriptTypeError struct {
 	Got      string
 }
 
+var _ error = ScriptTypeError{}
+
 func NewScriptTypeError(expected, got string) ScriptTypeError {
 	return ScriptTypeError{expected, got}
 }
@@ -462,6 +527,8 @@ type ScriptHTTPOptionError struct {
 	Option string
 	Err    error
 }
+
+var _ error = ScriptHTTPOptionError{}
 
 func NewScriptHTTPOptionError(option string, err error) ScriptHTTPOptionError {
 	if err == nil {
@@ -484,6 +551,8 @@ type ScriptHTTPRequestError struct {
 	Err    error
 }
 
+var _ error = ScriptHTTPRequestError{}
+
 func NewScriptHTTPRequestError(method, url string, err error) ScriptHTTPRequestError {
 	if err == nil {
 		err = errNoError
@@ -503,6 +572,8 @@ type ScriptJSONError struct {
 	Op  string
 	Err error
 }
+
+var _ error = ScriptJSONError{}
 
 func NewScriptJSONError(op string, err error) ScriptJSONError {
 	if err == nil {
@@ -524,6 +595,8 @@ type ScriptLoadError struct {
 	Err    error
 }
 
+var _ error = ScriptLoadError{}
+
 func NewScriptLoadError(source string, err error) ScriptLoadError {
 	if err == nil {
 		err = errNoError
@@ -543,6 +616,8 @@ type ScriptExecutionError struct {
 	EngineType string
 	Err        error
 }
+
+var _ error = ScriptExecutionError{}
 
 func NewScriptExecutionError(engineType string, err error) ScriptExecutionError {
 	if err == nil {
@@ -565,6 +640,8 @@ type ScriptChainError struct {
 	Err        error
 }
 
+var _ error = ScriptChainError{}
+
 func NewScriptChainError(engineType string, index int, err error) ScriptChainError {
 	if err == nil {
 		err = errNoError
@@ -583,6 +660,8 @@ func (e ScriptChainError) Unwrap() error {
 type ScriptUnknownEngineError struct {
 	EngineType string
 }
+
+var _ error = ScriptUnknownEngineError{}
 
 func NewScriptUnknownEngineError(engineType string) ScriptUnknownEngineError {
 	return ScriptUnknownEngineError{engineType}
@@ -608,6 +687,8 @@ type CaptchaAPIError struct {
 	Description string
 }
 
+var _ error = CaptchaAPIError{}
+
 func NewCaptchaAPIError(endpoint, code, description string) CaptchaAPIError {
 	return CaptchaAPIError{Endpoint: endpoint, Code: code, Description: description}
 }
@@ -620,6 +701,8 @@ type CaptchaRequestError struct {
 	Endpoint string
 	Err      error
 }
+
+var _ error = CaptchaRequestError{}
 
 func NewCaptchaRequestError(endpoint string, err error) CaptchaRequestError {
 	if err == nil {
@@ -641,6 +724,8 @@ type CaptchaDecodeError struct {
 	Err      error
 }
 
+var _ error = CaptchaDecodeError{}
+
 func NewCaptchaDecodeError(endpoint string, err error) CaptchaDecodeError {
 	if err == nil {
 		err = errNoError
@@ -660,6 +745,8 @@ type CaptchaPollTimeoutError struct {
 	TaskID string
 }
 
+var _ error = CaptchaPollTimeoutError{}
+
 func NewCaptchaPollTimeoutError(taskID string) CaptchaPollTimeoutError {
 	return CaptchaPollTimeoutError{TaskID: taskID}
 }
@@ -671,6 +758,8 @@ func (e CaptchaPollTimeoutError) Error() string {
 type CaptchaSolutionKeyError struct {
 	Key string
 }
+
+var _ error = CaptchaSolutionKeyError{}
 
 func NewCaptchaSolutionKeyError(key string) CaptchaSolutionKeyError {
 	return CaptchaSolutionKeyError{Key: key}

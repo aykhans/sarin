@@ -944,7 +944,7 @@ This validates templates.
 
 ## Show Configuration
 
-Preview the merged configuration before running:
+Print the merged configuration without running:
 
 ```sh
 sarin -U http://example.com -r 1000 -c 10 \
