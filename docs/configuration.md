@@ -8,7 +8,7 @@ When the same option is specified in multiple sources, the following priority or
 CLI Flags (Highest) > YAML > Environment Variables (Lowest)
 ```
 
-Use `-s` or `--show-config` to see the final merged configuration before sending requests.
+Use `-s` or `--show-config` to print the final merged configuration and exit without sending requests.
 
 ## Properties
 
@@ -18,7 +18,7 @@ Use `-s` or `--show-config` to see the final merged configuration before sending
 | --------------------------------------- | ----------------------------------- | -------------------------------------------- | ----------------------------------- | ------- | ----------------------------- |
 | [Help](#help)                           | -                                   | `-help` / `-h`                               | -                                   | -       | Show help message             |
 | [Version](#version)                     | -                                   | `-version` / `-v`                            | -                                   | -       | Show version and build info   |
-| [Show Config](#show-config)             | `showConfig`<br>(boolean)           | `-show-config` / `-s`<br>(boolean)           | `SARIN_SHOW_CONFIG`<br>(boolean)    | `false` | Show merged configuration     |
+| [Show Config](#show-config)             | `showConfig`<br>(boolean)           | `-show-config` / `-s`<br>(boolean)           | `SARIN_SHOW_CONFIG`<br>(boolean)    | `false` | Print merged config, exit     |
 | [Config File](#config-file)             | `configFile`<br>(string / []string) | `-config-file` / `-f`<br>(string / []string) | `SARIN_CONFIG_FILE`<br>(string)     | -       | Path to config file(s)        |
 | [URL](#url)                             | `url`<br>(string)                   | `-url` / `-U`<br>(string)                    | `SARIN_URL`<br>(string)             | -       | Target URL (HTTP/HTTPS)       |
 | [Method](#method)                       | `method`<br>(string / []string)     | `-method` / `-M`<br>(string / []string)      | `SARIN_METHOD`<br>(string)          | `GET`   | HTTP method(s)                |
@@ -62,7 +62,7 @@ sarin -version
 
 ## Show Config
 
-Show the final merged configuration before sending requests.
+Print the final merged configuration as YAML and exit without sending requests.
 
 ```sh
 sarin -show-config

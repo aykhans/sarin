@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/viewport"
-	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"go.aykhans.me/sarin/internal/sarin"
 	"go.aykhans.me/sarin/internal/script"
@@ -165,10 +163,7 @@ func (config Config) MarshalYAML() (any, error) {
 	root := &yaml.Node{Kind: yaml.MappingNode}
 	content := &root.Content
 
-	if config.ShowConfig != nil {
-		addField(content, "showConfig", toNode(*config.ShowConfig), "")
-	}
-
+	// showConfig is left out, so a saved config runs instead of printing itself.
 	addStringSlice(content, "method", config.Methods, true)
 
 	if config.URL != nil {
@@ -248,36 +243,20 @@ func (config Config) MarshalYAML() (any, error) {
 	return root, nil
 }
 
-// Print shows the final config and reports whether to start the run.
-func (config Config) Print(ctx context.Context, stopCtrl *sarin.StopController) bool {
+// Print writes the final config as YAML to stdout.
+// It can return the following errors:
+//   - types.ConfigPrintError
+func (config Config) Print() error {
 	configYAML, err := yaml.Marshal(config)
 	if err != nil {
-		fmt.Fprint(os.Stderr, lipgloss.Sprintln(StyleRed.Render("Error marshaling config to yaml: "+err.Error())))
-		os.Exit(1)
+		return types.NewConfigPrintError(err)
 	}
 
-	// Pipe mode: output raw content directly
-	if !sarin.IsInteractiveTerminal(os.Stdout.Fd()) {
-		fmt.Println(string(configYAML))
-		os.Exit(0)
+	// Write the YAML exactly as marshaled, so a saved file loads back unchanged.
+	if _, err = os.Stdout.Write(configYAML); err != nil {
+		return types.NewConfigPrintError(err)
 	}
-
-	content := highlightYAML(strings.Trim(string(configYAML), "\n"))
-
-	p := tea.NewProgram(
-		printConfigModel{content: content, rawContent: configYAML, stop: stopCtrl.Stop},
-		tea.WithoutSignalHandler(),
-	)
-
-	stopQuit := context.AfterFunc(ctx, p.Quit)
-	m, err := stopCtrl.RunProgram(p)
-	stopQuit()
-	if err != nil {
-		fmt.Fprint(os.Stderr, lipgloss.Sprintln(StyleRed.Render(err.Error())))
-		os.Exit(1)
-	}
-
-	return m.(printConfigModel).start && ctx.Err() == nil //nolint:forcetypeassert // m is guaranteed to be of type printConfigModel as it was the only model passed to tea.NewProgram
+	return nil
 }
 
 func (config *Config) Merge(newConfig *Config) {
@@ -773,178 +752,4 @@ func printParseErrors(parserName string, errors ...types.FieldParseError) {
 			))
 		}
 	}
-}
-
-const (
-	scrollbarWidth       = 1
-	scrollbarBottomSpace = 1
-	statusDisplayTime    = 3 * time.Second
-)
-
-var (
-	printConfigBorderStyle = func() lipgloss.Border {
-		b := lipgloss.RoundedBorder()
-		return b
-	}()
-
-	printConfigHelpStyle          = lipgloss.NewStyle().BorderStyle(printConfigBorderStyle).Padding(0, 1)
-	printConfigSuccessStatusStyle = lipgloss.NewStyle().BorderStyle(printConfigBorderStyle).Padding(0, 1).Foreground(lipgloss.Color("10"))
-	printConfigErrorStatusStyle   = lipgloss.NewStyle().BorderStyle(printConfigBorderStyle).Padding(0, 1).Foreground(lipgloss.Color("9"))
-	printConfigKeyStyle           = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
-	printConfigDescStyle          = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
-)
-
-type printConfigClearStatusMsg struct{}
-
-type printConfigModel struct {
-	viewport   viewport.Model
-	content    string
-	rawContent []byte
-	statusMsg  string
-	ready      bool
-	start      bool
-	stop       func()
-}
-
-func (m printConfigModel) Init() tea.Cmd { return nil }
-
-func (m printConfigModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var cmd tea.Cmd
-
-	switch msg := msg.(type) {
-	case tea.KeyPressMsg:
-		switch msg.String() {
-		case "ctrl+c":
-			m.stop()
-			return m, tea.Quit
-		case "esc":
-			return m, tea.Quit
-		case "ctrl+s":
-			return m.saveContent()
-		case "enter":
-			m.start = true
-			return m, tea.Quit
-		}
-
-	case printConfigClearStatusMsg:
-		m.statusMsg = ""
-		return m, nil
-
-	case tea.WindowSizeMsg:
-		m.handleResize(msg)
-	}
-
-	m.viewport, cmd = m.viewport.Update(msg)
-	return m, cmd
-}
-
-func (m printConfigModel) View() tea.View {
-	// AltScreen and MouseMode were program options in bubbletea v1, in v2 they
-	// are view properties, so every return path has to declare them.
-	newView := func(s string) tea.View {
-		v := tea.NewView(s)
-		v.AltScreen = true
-		v.MouseMode = tea.MouseModeCellMotion
-		return v
-	}
-
-	if !m.ready {
-		return newView("\n  Initializing...")
-	}
-
-	content := lipgloss.JoinHorizontal(lipgloss.Top, m.viewport.View(), m.scrollbar())
-	return newView(fmt.Sprintf("%s\n%s\n%s", m.headerView(), content, m.footerView()))
-}
-
-func (m *printConfigModel) saveContent() (printConfigModel, tea.Cmd) {
-	filename := fmt.Sprintf("sarin_config_%s.yaml", time.Now().Format("2006-01-02_15-04-05"))
-	if err := os.WriteFile(filename, m.rawContent, 0600); err != nil {
-		m.statusMsg = printConfigErrorStatusStyle.Render("✗ Error saving file: " + err.Error())
-	} else {
-		m.statusMsg = printConfigSuccessStatusStyle.Render("✓ Saved to " + filename)
-	}
-	return *m, tea.Tick(statusDisplayTime, func(time.Time) tea.Msg { return printConfigClearStatusMsg{} })
-}
-
-func (m *printConfigModel) handleResize(msg tea.WindowSizeMsg) {
-	headerHeight := lipgloss.Height(m.headerView())
-	footerHeight := lipgloss.Height(m.footerView())
-	height := msg.Height - headerHeight - footerHeight
-	width := msg.Width - scrollbarWidth
-
-	if !m.ready {
-		m.viewport = viewport.New(viewport.WithWidth(width), viewport.WithHeight(height))
-		m.viewport.SetHorizontalStep(0)
-		m.viewport.SetContent(m.contentWithLineNumbers())
-		m.ready = true
-	} else {
-		m.viewport.SetWidth(width)
-		m.viewport.SetHeight(height)
-	}
-}
-
-func (m printConfigModel) headerView() string {
-	var title string
-	if m.statusMsg != "" {
-		title = ("" + m.statusMsg)
-	} else {
-		sep := printConfigDescStyle.Render(" / ")
-		help := printConfigKeyStyle.Render("ENTER") + printConfigDescStyle.Render(" start") + sep +
-			printConfigKeyStyle.Render("CTRL+S") + printConfigDescStyle.Render(" save") + sep +
-			printConfigKeyStyle.Render("ESC") + printConfigDescStyle.Render(" exit")
-		title = printConfigHelpStyle.Render(help)
-	}
-	line := strings.Repeat("─", max(0, m.viewport.Width()+scrollbarWidth-lipgloss.Width(title)))
-	return lipgloss.JoinHorizontal(lipgloss.Center, title, line)
-}
-
-func (m printConfigModel) footerView() string {
-	return strings.Repeat("─", m.viewport.Width()+scrollbarWidth)
-}
-
-func (m printConfigModel) contentWithLineNumbers() string {
-	lines := strings.Split(m.content, "\n")
-	width := len(strconv.Itoa(len(lines)))
-	lineNumStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("246"))
-
-	var sb strings.Builder
-	for i, line := range lines {
-		lineNum := lineNumStyle.Render(fmt.Sprintf("%*d", width, i+1))
-		sb.WriteString(lineNum)
-		sb.WriteString("  ")
-		sb.WriteString(line)
-		if i < len(lines)-1 {
-			sb.WriteByte('\n')
-		}
-	}
-	return sb.String()
-}
-
-func (m printConfigModel) scrollbar() string {
-	height := m.viewport.Height()
-	trackHeight := height - scrollbarBottomSpace
-	totalLines := m.viewport.TotalLineCount()
-
-	if totalLines <= height {
-		return strings.Repeat(" \n", trackHeight) + " "
-	}
-
-	thumbSize := max(1, (height*trackHeight)/totalLines)
-	thumbPos := int(m.viewport.ScrollPercent() * float64(trackHeight-thumbSize))
-
-	var sb strings.Builder
-	for i := range trackHeight {
-		if i >= thumbPos && i < thumbPos+thumbSize {
-			sb.WriteByte('\xe2') // █ (U+2588)
-			sb.WriteByte('\x96')
-			sb.WriteByte('\x88')
-		} else {
-			sb.WriteByte('\xe2') // ░ (U+2591)
-			sb.WriteByte('\x96')
-			sb.WriteByte('\x91')
-		}
-		sb.WriteByte('\n')
-	}
-	sb.WriteByte(' ')
-	return sb.String()
 }

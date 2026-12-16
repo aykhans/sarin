@@ -22,7 +22,7 @@ Flags:
   General Config:
     -h, -help                         Help for sarin
     -v, -version                      Version for sarin
-    -s, -show-config       bool       Show the final config after parsing all sources (default %v)
+    -s, -show-config       bool       Print the final config after parsing all sources and exit (default %v)
     -f, -config-file       []string   Path to the config file (local file / http URL)
     -c, -concurrency       uint       Number of concurrent requests (default %d)
     -r, -requests          uint       Number of total requests
@@ -118,8 +118,8 @@ func (parser ConfigCLIParser) Parse() (*Config, error) {
 		flagSet.BoolVar(&version, "version", false, "Version for sarin")
 		flagSet.BoolVar(&version, "v", false, "Version for sarin")
 
-		flagSet.BoolVar(&showConfig, "show-config", false, "Show the final config after parsing all sources")
-		flagSet.BoolVar(&showConfig, "s", false, "Show the final config after parsing all sources")
+		flagSet.BoolVar(&showConfig, "show-config", false, "Print the final config after parsing all sources and exit")
+		flagSet.BoolVar(&showConfig, "s", false, "Print the final config after parsing all sources and exit")
 
 		flagSet.Var(&configFiles, "config-file", "Path to the config file")
 		flagSet.Var(&configFiles, "f", "Path to the config file")

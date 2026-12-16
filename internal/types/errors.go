@@ -348,6 +348,27 @@ func (e ConfigFileReadError) Unwrap() error {
 	return e.error
 }
 
+// ======================================== Config Print ========================================
+
+type ConfigPrintError struct {
+	error error
+}
+
+func NewConfigPrintError(err error) ConfigPrintError {
+	if err == nil {
+		err = errNoError
+	}
+	return ConfigPrintError{err}
+}
+
+func (e ConfigPrintError) Error() string {
+	return "Config print error: " + e.error.Error()
+}
+
+func (e ConfigPrintError) Unwrap() error {
+	return e.error
+}
+
 // ======================================== Proxy ========================================
 
 var ErrProxyNoContextDialer = errors.New("SOCKS5 dialer does not support timeouts")
