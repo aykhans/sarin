@@ -11,7 +11,8 @@ import (
 )
 
 // FetchURL downloads rawURL with a GET, refusing any status but 200 OK and a body over types.RemoteFetchLimit.
-// Every error is a *url.Error, which names the method and the URL.
+// It can return the following errors:
+//   - *url.Error, which names the method and the URL
 func FetchURL(ctx context.Context, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {

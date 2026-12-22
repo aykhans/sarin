@@ -41,7 +41,8 @@ func (parser ConfigFileParser) Parse() (*Config, error) {
 }
 
 // ParseContext is Parse with a parent context for remote fetches.
-// It can return the same errors as Parse.
+// It can return the following errors:
+//   - the errors of Parse
 func (parser ConfigFileParser) ParseContext(parent context.Context) (*Config, error) {
 	ctx, cancel := context.WithTimeout(parent, time.Second*30)
 	defer cancel()
@@ -251,7 +252,8 @@ type configYAML struct {
 }
 
 // ParseYAML parses YAML config file arguments into a Config object.
-// It returns each problem as a types.FileError naming the file and line, joined with errors.Join.
+// It can return the following errors:
+//   - types.FileError values naming the file and line, joined with errors.Join
 func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 	var (
 		config     = &Config{}

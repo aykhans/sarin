@@ -237,7 +237,8 @@ func (config Config) MarshalYAML() (any, error) {
 }
 
 // Print writes the final config as YAML to stdout.
-// It returns the marshal or write error as is, a write error names /dev/stdout.
+// It can return the following errors:
+//   - *fs.PathError, when writing to stdout fails
 func (config Config) Print() error {
 	configYAML, err := yaml.Marshal(config)
 	if err != nil {
@@ -386,7 +387,11 @@ func fieldError(field, value string, err error) error {
 
 // Validate validates the config fields.
 // Fields are named by their YAML keys, the names -show-config prints.
-// It returns one fieldError per problem, joined with errors.Join.
+// It can return the following errors, one per problem, joined with errors.Join:
+//   - errRequired
+//   - errNotPositive
+//   - the errors of validateScriptSource and script.ValidateScript
+//   - text/template parse errors
 func (config Config) Validate(ctx context.Context) error {
 	var errs []error
 	addFieldError := func(field, value string, err error) {
@@ -569,7 +574,8 @@ func ReadAllConfigs(ctx context.Context) (*Config, error) {
 // parseConfigFile recursively parses a config file and its nested files up to maxDepth levels.
 // Returns the merged configuration or an error if parsing fails.
 // Each error names the file it came from, so a nested file fails under its own name.
-// It can return the errors of ConfigFileParser.Parse.
+// It can return the following errors:
+//   - the errors of ConfigFileParser.Parse
 func parseConfigFile(ctx context.Context, configFile types.ConfigFile, maxDepth int) (*Config, error) {
 	configFileParser := NewConfigFileParser(configFile)
 	fileConfig, err := configFileParser.ParseContext(ctx)

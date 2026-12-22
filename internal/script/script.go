@@ -98,7 +98,8 @@ func LoadSource(ctx context.Context, source string, engineType EngineType) (*Sou
 
 // LoadSources loads multiple script sources.
 // An error is prefixed with the script it came from, such as "lua[1]: ".
-// It can return the errors of LoadSource, wrapped.
+// It can return the following errors:
+//   - the errors of LoadSource, wrapped
 func LoadSources(ctx context.Context, sources []string, engineType EngineType) ([]*Source, error) {
 	loaded := make([]*Source, 0, len(sources))
 	for i, src := range sources {
@@ -117,6 +118,7 @@ func LoadSources(ctx context.Context, sources []string, engineType EngineType) (
 // It can return the following errors:
 //   - ErrEmpty
 //   - errTransformMissing
+//   - errTransformAsync
 //   - the errors of LoadSource
 func ValidateScript(ctx context.Context, source string, engineType EngineType) error {
 	// Load the script source

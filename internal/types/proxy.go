@@ -17,7 +17,8 @@ func (proxies *Proxies) Append(proxy ...Proxy) {
 }
 
 // Parse parses a raw proxy string and appends it to the list.
-// It returns the same errors as ParseProxy.
+// It can return the following errors:
+//   - the errors of ParseProxy
 func (proxies *Proxies) Parse(rawValue string) error {
 	parsedProxy, err := ParseProxy(rawValue)
 	if err != nil {
@@ -29,7 +30,8 @@ func (proxies *Proxies) Parse(rawValue string) error {
 }
 
 // ParseProxy parses a raw proxy URL string into a Proxy.
-// It returns the cause from url.Parse, without the input it was given.
+// It can return the following errors:
+//   - the errors of ParseURL
 func ParseProxy(rawValue string) (*Proxy, error) {
 	urlParsed, err := ParseURL(rawValue)
 	if err != nil {

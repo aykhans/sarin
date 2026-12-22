@@ -20,7 +20,12 @@ func NewConfigENVParser(envPrefix string) *ConfigENVParser {
 }
 
 // Parse parses env arguments into a Config object.
-// It returns one fieldError per bad variable, joined with errors.Join.
+// It can return the following errors, one per bad variable, joined with errors.Join:
+//   - errExpectedBool
+//   - errExpectedNumber
+//   - errExpectedDuration
+//   - types.ErrByteSizeInvalid
+//   - the errors of types.ParseURL and types.ParseProxy
 func (parser ConfigENVParser) Parse() (*Config, error) {
 	var (
 		config = &Config{}

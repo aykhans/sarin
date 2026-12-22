@@ -212,7 +212,9 @@ type sarin struct {
 // NewSarin creates a new sarin instance for load testing.
 // It can return the following errors:
 //   - script.ErrEmpty
-//   - types.ScriptLoadError
+//   - *fs.PathError
+//   - *url.Error
+//   - errProxyNoContextDialer
 func NewSarin(
 	ctx context.Context,
 	methods []string,
@@ -321,7 +323,8 @@ func (s sarin) GetResponses() *SarinResponseData {
 }
 
 // Start runs the load test until every request is sent or the run is stopped.
-// It can return the error from opening the log file, a *fs.PathError.
+// It can return the following errors:
+//   - *fs.PathError, when the log file cannot be opened
 func (s sarin) Start(stopCtrl *StopController) error {
 	var workersWG sync.WaitGroup
 

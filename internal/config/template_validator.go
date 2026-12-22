@@ -8,7 +8,8 @@ import (
 	"go.aykhans.me/sarin/internal/types"
 )
 
-// It returns the text/template parse error as is.
+// It can return the following errors:
+//   - the text/template parse error
 func validateTemplateString(value string, funcMap template.FuncMap) error {
 	if value == "" {
 		return nil

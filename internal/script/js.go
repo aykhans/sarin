@@ -35,6 +35,7 @@ var promiseType = reflect.TypeFor[*goja.Promise]()
 //
 // It can return the following errors:
 //   - errTransformMissing
+//   - errTransformAsync
 func NewJsEngine(scriptContent string) (*JsEngine, error) {
 	vm := goja.New()
 	engine := &JsEngine{runtime: vm}
@@ -77,6 +78,9 @@ func (e *JsEngine) SetHTTPDoer(doer HTTPDoer) {
 }
 
 // Transform executes the JavaScript transform function with the given request data.
+// It can return the following errors:
+//   - errTransformAsync
+//   - errTransformReturnObject, wrapped
 func (e *JsEngine) Transform(req *RequestData) error {
 	e.http.active = true
 	defer func() { e.http.active = false }()
