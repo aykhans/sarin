@@ -524,7 +524,7 @@ func (config Config) Validate(ctx context.Context) error {
 	validateScripts("lua", config.Lua, script.EngineTypeLua)
 	validateScripts("js", config.Js, script.EngineTypeJavaScript)
 
-	errs = append(errs, ValidateTemplates(&config)...)
+	errs = append(errs, ValidateTemplates(&config)...) //nolint:contextcheck // templates are only parsed here, with no file cache to fetch
 
 	return errors.Join(errs...)
 }

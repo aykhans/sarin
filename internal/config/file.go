@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"reflect"
@@ -16,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"go.aykhans.me/sarin/internal/helpers"
 	"go.aykhans.me/sarin/internal/types"
 	"go.yaml.in/yaml/v4"
 )
@@ -65,44 +65,9 @@ func (parser ConfigFileParser) ParseContext(parent context.Context) (*Config, er
 //   - *url.Error
 func fetchFile(ctx context.Context, src string) ([]byte, error) {
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
-		return fetchHTTP(ctx, src)
+		return helpers.FetchURL(ctx, src)
 	}
 	return fetchLocal(src)
-}
-
-// fetchHTTP downloads file contents from an HTTP/HTTPS URL.
-// It can return the following errors:
-//   - *url.Error
-func fetchHTTP(ctx context.Context, rawURL string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close() //nolint:errcheck
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, &url.Error{Op: "Get", URL: rawURL, Err: errors.New(resp.Status)}
-	}
-
-	// A declared size above the limit is refused before anything is read.
-	if resp.ContentLength > types.RemoteFetchLimit {
-		return nil, &url.Error{Op: "Get", URL: rawURL, Err: types.ErrRemoteFileTooLarge}
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, types.RemoteFetchLimit+1))
-	if err != nil {
-		return nil, &url.Error{Op: "Get", URL: rawURL, Err: err}
-	}
-	if len(data) > types.RemoteFetchLimit {
-		return nil, &url.Error{Op: "Get", URL: rawURL, Err: types.ErrRemoteFileTooLarge}
-	}
-
-	return data, nil
 }
 
 // fetchLocal reads file contents from the local filesystem, relative paths from the working directory.

@@ -305,7 +305,7 @@ func NewSarin(
 		logFile:           logFile,
 		hostClients:       hostClients,
 		scriptHTTPClients: scriptHTTPClients,
-		fileCache:         NewFileCache(time.Second * 30),
+		fileCache:         NewFileCache(ctx, time.Second*30),
 		scriptChain:       scriptChain,
 	}
 

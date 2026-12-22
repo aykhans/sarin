@@ -2,16 +2,12 @@ package script
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
 
-	"go.aykhans.me/sarin/internal/types"
+	"go.aykhans.me/sarin/internal/helpers"
 )
 
 // RequestData represents the request data passed to scripts for transformation.
@@ -156,35 +152,8 @@ func fetchURL(ctx context.Context, rawURL string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return "", err
-	}
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close() //nolint:errcheck
-
-	if resp.StatusCode != http.StatusOK {
-		return "", &url.Error{Op: "Get", URL: rawURL, Err: errors.New(resp.Status)}
-	}
-
-	// A declared size above the limit is refused before anything is read.
-	if resp.ContentLength > types.RemoteFetchLimit {
-		return "", &url.Error{Op: "Get", URL: rawURL, Err: types.ErrRemoteFileTooLarge}
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, types.RemoteFetchLimit+1))
-	if err != nil {
-		return "", &url.Error{Op: "Get", URL: rawURL, Err: err}
-	}
-	if len(data) > types.RemoteFetchLimit {
-		return "", &url.Error{Op: "Get", URL: rawURL, Err: types.ErrRemoteFileTooLarge}
-	}
-
-	return string(data), nil
+	data, err := helpers.FetchURL(ctx, rawURL)
+	return string(data), err
 }
 
 // readFile reads content from a local file, relative paths from the working directory.

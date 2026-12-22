@@ -1,10 +1,7 @@
 package sarin
 
 import (
-	"errors"
-	"io"
-	"net/http"
-	"net/url"
+	"context"
 	"os"
 	"path"
 	"path/filepath"
@@ -12,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"go.aykhans.me/sarin/internal/types"
+	"go.aykhans.me/sarin/internal/helpers"
 )
 
 // CachedFile holds the cached content and metadata of a file.
@@ -22,12 +19,15 @@ type CachedFile struct {
 }
 
 type FileCache struct {
-	cache          sync.Map // map[string]*CachedFile
+	ctx            context.Context //nolint:containedctx
+	cache          sync.Map        // map[string]*CachedFile
 	requestTimeout time.Duration
 }
 
-func NewFileCache(requestTimeout time.Duration) *FileCache {
+// NewFileCache makes a cache whose downloads stop when ctx ends, as on Ctrl+C.
+func NewFileCache(ctx context.Context, requestTimeout time.Duration) *FileCache {
 	return &FileCache{
+		ctx:            ctx,
 		requestTimeout: requestTimeout,
 	}
 }
@@ -79,31 +79,12 @@ func (fc *FileCache) readLocalFile(filePath string) ([]byte, string, error) {
 // It can return the following errors:
 //   - *url.Error
 func (fc *FileCache) fetchURL(rawURL string) ([]byte, string, error) {
-	client := &http.Client{
-		Timeout: fc.requestTimeout,
-	}
+	ctx, cancel := context.WithTimeout(fc.ctx, fc.requestTimeout)
+	defer cancel()
 
-	resp, err := client.Get(rawURL)
+	content, err := helpers.FetchURL(ctx, rawURL)
 	if err != nil {
 		return nil, "", err
-	}
-	defer resp.Body.Close() //nolint:errcheck
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, "", &url.Error{Op: "Get", URL: rawURL, Err: errors.New(resp.Status)}
-	}
-
-	// A declared size above the limit is refused before anything is read.
-	if resp.ContentLength > types.RemoteFetchLimit {
-		return nil, "", &url.Error{Op: "Get", URL: rawURL, Err: types.ErrRemoteFileTooLarge}
-	}
-
-	content, err := io.ReadAll(io.LimitReader(resp.Body, types.RemoteFetchLimit+1))
-	if err != nil {
-		return nil, "", &url.Error{Op: "Get", URL: rawURL, Err: err}
-	}
-	if len(content) > types.RemoteFetchLimit {
-		return nil, "", &url.Error{Op: "Get", URL: rawURL, Err: types.ErrRemoteFileTooLarge}
 	}
 
 	// Extract filename from URL path
