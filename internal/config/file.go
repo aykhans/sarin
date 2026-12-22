@@ -101,26 +101,32 @@ func (field *urlField) UnmarshalYAML(node *yaml.Node) error {
 }
 
 // proxiesField keeps each proxy with its line, so ParseYAML can report every bad one where it is.
-type proxiesField []proxyEntry
+type proxiesField struct {
+	entries  []proxyEntry
+	problems []lineError
+}
 
 type proxyEntry struct {
 	value string
 	line  int
 }
 
-// UnmarshalYAML accepts the same shapes as stringOrSliceField.
+// UnmarshalYAML accepts the same shapes as stringOrSliceField and skips null entries, as a []string decode does.
 func (field *proxiesField) UnmarshalYAML(node *yaml.Node) error {
 	switch node.Kind {
 	case yaml.ScalarNode:
-		*field = proxiesField{{node.Value, node.Line}}
+		field.entries = []proxyEntry{{node.Value, node.Line}}
 		return nil
 	case yaml.SequenceNode:
 		for _, item := range node.Content {
-			var value string
+			var value *string
 			if err := item.Decode(&value); err != nil {
-				return err //nolint:wrapcheck
+				field.problems = append(field.problems, nodeProblems(item, err)...)
+				continue
 			}
-			*field = append(*field, proxyEntry{value, item.Line})
+			if value != nil {
+				field.entries = append(field.entries, proxyEntry{*value, item.Line})
+			}
 		}
 		return nil
 	default:
@@ -165,6 +171,29 @@ type keyValuesField struct {
 type lineError struct {
 	line int
 	err  error
+}
+
+// nodeProblems turns an error from decoding node into one lineError per yaml problem, at its own line when known.
+func nodeProblems(node *yaml.Node, err error) []lineError {
+	var loadErrors []*yaml.LoadError
+	if collected, ok := errors.AsType[*yaml.LoadErrors](err); ok {
+		loadErrors = collected.Errors
+	} else if loadError, ok := errors.AsType[*yaml.LoadError](err); ok {
+		loadErrors = []*yaml.LoadError{loadError}
+	}
+	if len(loadErrors) == 0 {
+		return []lineError{{node.Line, err}}
+	}
+
+	problems := make([]lineError, len(loadErrors))
+	for i, loadError := range loadErrors {
+		line := loadError.Mark.Line
+		if line == 0 {
+			line = node.Line
+		}
+		problems[i] = lineError{line, errors.New(yamlErrorText(loadError))}
+	}
+	return problems
 }
 
 func (kv *keyValuesField) UnmarshalYAML(node *yaml.Node) error {
@@ -330,7 +359,10 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 			fileErrors = append(fileErrors, types.NewFileError(path, problem.line, problem.err))
 		}
 	}
-	for _, proxy := range parsedData.Proxies {
+	for _, problem := range parsedData.Proxies.problems {
+		fileErrors = append(fileErrors, types.NewFileError(path, problem.line, problem.err))
+	}
+	for _, proxy := range parsedData.Proxies.entries {
 		if err := config.Proxies.Parse(proxy.value); err != nil {
 			fileErrors = append(fileErrors, types.NewFileError(path, proxy.line, fmt.Errorf("invalid proxy %q: %w", proxy.value, err)))
 		}
