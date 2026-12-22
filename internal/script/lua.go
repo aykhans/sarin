@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	lua "github.com/yuin/gopher-lua"
-	"go.aykhans.me/sarin/internal/types"
 )
 
 // LuaEngine implements the Engine interface using gopher-lua.
@@ -26,7 +25,7 @@ type LuaEngine struct {
 //	end
 //
 // It can return the following errors:
-//   - types.ErrScriptTransformMissing
+//   - errTransformMissing
 func NewLuaEngine(scriptContent string) (*LuaEngine, error) {
 	L := lua.NewState()
 	engine := &LuaEngine{state: L}
@@ -45,7 +44,7 @@ func NewLuaEngine(scriptContent string) (*LuaEngine, error) {
 	transform := L.GetGlobal("transform")
 	if transform.Type() != lua.LTFunction {
 		L.Close()
-		return nil, types.ErrScriptTransformMissing
+		return nil, errTransformMissing
 	}
 	engine.transform = transform.(*lua.LFunction)
 

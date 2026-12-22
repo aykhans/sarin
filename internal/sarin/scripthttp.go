@@ -12,7 +12,6 @@ import (
 
 	"github.com/valyala/fasthttp"
 	"go.aykhans.me/sarin/internal/script"
-	"go.aykhans.me/sarin/internal/types"
 )
 
 // scriptHTTPDefaultTimeout is the default timeout for script requests.
@@ -112,7 +111,7 @@ func (c *scriptHTTPClient) Do(r *script.HTTPRequest) (*script.HTTPResponse, erro
 		return nil, fmt.Errorf("http %s %s: %w", r.Method, r.URL, err)
 	}
 	if (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-		return nil, fmt.Errorf("http %s %s: %w", r.Method, r.URL, types.ErrScriptHTTPURLInvalid)
+		return nil, fmt.Errorf("http %s %s: %w", r.Method, r.URL, errScriptHTTPURLInvalid)
 	}
 
 	req := fasthttp.AcquireRequest()
@@ -161,7 +160,7 @@ func (c *scriptHTTPClient) Do(r *script.HTTPRequest) (*script.HTTPResponse, erro
 	}
 	if err != nil {
 		if errors.Is(err, fasthttp.ErrBodyTooLarge) {
-			err = types.ErrResponseBodyTooLarge
+			err = errResponseBodyTooLarge
 		}
 		return nil, fmt.Errorf("http %s %s: %w", r.Method, r.URL, err)
 	}
@@ -194,7 +193,7 @@ func decodeResponseBody(resp *fasthttp.Response, maxResponseBody int) ([]byte, e
 	}
 	if err != nil {
 		if errors.Is(err, fasthttp.ErrBodyTooLarge) {
-			err = types.ErrResponseBodyTooLarge
+			err = errResponseBodyTooLarge
 		}
 		return nil, err
 	}

@@ -3,7 +3,6 @@ package script
 import (
 	"fmt"
 	lua "github.com/yuin/gopher-lua"
-	"go.aykhans.me/sarin/internal/types"
 )
 
 // registerHTTP defines the global http function.
@@ -50,7 +49,7 @@ func (e *LuaEngine) parseHTTPOptions(opts *lua.LTable, req *HTTPRequest) error {
 
 		key, ok := k.(lua.LString)
 		if !ok {
-			err = fmt.Errorf("http option %q: %w", k.String(), types.ErrScriptHTTPUnknownOption)
+			err = fmt.Errorf("http option %q: %w", k.String(), errHTTPUnknownOption)
 			return
 		}
 
@@ -106,7 +105,7 @@ func (e *LuaEngine) parseHTTPOptions(opts *lua.LTable, req *HTTPRequest) error {
 			}
 			req.MaxRedirects, err = parseHTTPMaxRedirects(float64(count))
 		default:
-			err = fmt.Errorf("http option %q: %w", name, types.ErrScriptHTTPUnknownOption)
+			err = fmt.Errorf("http option %q: %w", name, errHTTPUnknownOption)
 		}
 	})
 	return err

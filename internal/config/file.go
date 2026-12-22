@@ -279,7 +279,7 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 			return nil, yamlFileErrors(path, err)
 		}
 		if !isEmptyDocument(&next) {
-			return nil, types.NewFileError(path, next.Line, types.ErrYAMLMultipleDocuments)
+			return nil, types.NewFileError(path, next.Line, errYAMLMultipleDocuments)
 		}
 	}
 

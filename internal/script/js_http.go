@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/dop251/goja"
-	"go.aykhans.me/sarin/internal/types"
 )
 
 // registerHTTP defines the global http function.
@@ -117,7 +116,7 @@ func (e *JsEngine) parseHTTPOptions(opts *goja.Object, req *HTTPRequest) error {
 				return err
 			}
 		default:
-			return fmt.Errorf("http option %q: %w", name, types.ErrScriptHTTPUnknownOption)
+			return fmt.Errorf("http option %q: %w", name, errHTTPUnknownOption)
 		}
 	}
 	return nil

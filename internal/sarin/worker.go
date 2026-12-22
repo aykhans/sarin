@@ -10,7 +10,6 @@ import (
 
 	"github.com/valyala/fasthttp"
 	"go.aykhans.me/sarin/internal/script"
-	"go.aykhans.me/sarin/internal/types"
 )
 
 const dryRunResponseKey = "dry-run"
@@ -36,7 +35,7 @@ func statusCodeToString(code int) string {
 // responseErrorKey drops the local address, whose port would mint a stats entry per connection.
 func responseErrorKey(err error) string {
 	if errors.Is(err, fasthttp.ErrBodyTooLarge) {
-		return types.ErrResponseBodyTooLarge.Error()
+		return errResponseBodyTooLarge.Error()
 	}
 
 	message := err.Error()
@@ -55,7 +54,7 @@ func responseErrorKey(err error) string {
 // A script picks its own URLs and error texts, so the message would mint a new
 // stats entry per request. The full message still goes to the runtime log.
 func requestErrorKey(err error) string {
-	if chainErr, ok := errors.AsType[types.ScriptChainError](err); ok {
+	if chainErr, ok := errors.AsType[script.ChainError](err); ok {
 		return chainErr.EngineType + " script[" + strconv.Itoa(chainErr.Index) + "] error"
 	}
 	return "request generation error"

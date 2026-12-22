@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/brianvoe/gofakeit/v7"
-	"go.aykhans.me/sarin/internal/types"
 )
 
 func NewDefaultTemplateFuncMap(randSource rand.Source, fileCache *FileCache) template.FuncMap {
@@ -102,7 +101,7 @@ func NewDefaultTemplateFuncMap(randSource rand.Source, fileCache *FileCache) tem
 		// Usage: {{ json_Object "name" "Alice" "age" 30 }}
 		"json_Object": func(pairs ...any) (string, error) {
 			if len(pairs)%2 != 0 {
-				return "", types.ErrJSONObjectOddArgs
+				return "", errJSONObjectOddArgs
 			}
 			obj := make(map[string]any, len(pairs)/2)
 			for i := 0; i < len(pairs); i += 2 {
@@ -151,7 +150,7 @@ func NewDefaultTemplateFuncMap(randSource rand.Source, fileCache *FileCache) tem
 		//        {{ file_Read "https://example.com/data.txt" }}
 		"file_Read": func(source string) (string, error) {
 			if fileCache == nil {
-				return "", types.ErrFileCacheNotInitialized
+				return "", errFileCacheNotInitialized
 			}
 			cached, err := fileCache.GetOrLoad(source)
 			if err != nil {
@@ -165,7 +164,7 @@ func NewDefaultTemplateFuncMap(randSource rand.Source, fileCache *FileCache) tem
 		//        {{ file_Base64 "https://example.com/image.png" }}
 		"file_Base64": func(source string) (string, error) {
 			if fileCache == nil {
-				return "", types.ErrFileCacheNotInitialized
+				return "", errFileCacheNotInitialized
 			}
 			cached, err := fileCache.GetOrLoad(source)
 			if err != nil {
@@ -739,7 +738,7 @@ func NewDefaultBodyTemplateFuncMap(
 		//   {{ body_FormData "name" "John" "avatar" "@/path/to/photo.jpg" "doc" "@https://example.com/file.pdf" }}
 		funcMap["body_FormData"] = func(pairs ...string) (string, error) {
 			if len(pairs)%2 != 0 {
-				return "", types.ErrFormDataOddArgs
+				return "", errFormDataOddArgs
 			}
 
 			var multipartData bytes.Buffer
@@ -759,7 +758,7 @@ func NewDefaultBodyTemplateFuncMap(
 				case strings.HasPrefix(val, "@"):
 					// File (local path or remote URL)
 					if fileCache == nil {
-						return "", types.ErrFileCacheNotInitialized
+						return "", errFileCacheNotInitialized
 					}
 					source := val[1:]
 					cached, err := fileCache.GetOrLoad(source)

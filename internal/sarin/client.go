@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/valyala/fasthttp"
-	"go.aykhans.me/sarin/internal/types"
 	utilsSlice "go.aykhans.me/utils/slice"
 	"golang.org/x/net/proxy"
 )
@@ -179,7 +178,7 @@ func NewHostClients(
 
 // NewProxyDialFunc creates a dial function for the given proxy URL with a fixed timeout.
 // It can return the following errors:
-//   - types.ErrProxyNoContextDialer
+//   - errProxyNoContextDialer
 func NewProxyDialFunc(ctx context.Context, proxyURL *url.URL, timeout time.Duration) (fasthttp.DialFunc, error) {
 	dial, err := NewProxyDialFuncWithTimeout(ctx, proxyURL)
 	if err != nil {
@@ -193,7 +192,7 @@ func NewProxyDialFunc(ctx context.Context, proxyURL *url.URL, timeout time.Durat
 
 // NewProxyDialFuncWithTimeout creates a dial function for the given proxy URL that takes the timeout per call.
 // It can return the following errors:
-//   - types.ErrProxyNoContextDialer
+//   - errProxyNoContextDialer
 func NewProxyDialFuncWithTimeout(ctx context.Context, proxyURL *url.URL) (fasthttp.DialFuncWithTimeout, error) {
 	switch proxyURL.Scheme {
 	case "socks5":
@@ -211,7 +210,7 @@ func NewProxyDialFuncWithTimeout(ctx context.Context, proxyURL *url.URL) (fastht
 
 // fasthttpSocksDialer creates a SOCKS5 dial function that takes the timeout per call.
 // It can return the following errors:
-//   - types.ErrProxyNoContextDialer
+//   - errProxyNoContextDialer
 func fasthttpSocksDialer(ctx context.Context, proxyURL *url.URL, resolveLocally bool) (fasthttp.DialFuncWithTimeout, error) {
 	netDialer := &net.Dialer{}
 
@@ -237,7 +236,7 @@ func fasthttpSocksDialer(ctx context.Context, proxyURL *url.URL, resolveLocally 
 	// Timeouts need DialContext, which proxy.SOCKS5 always provides with a net.Dialer.
 	contextDialer, ok := socksDialer.(proxy.ContextDialer)
 	if !ok {
-		return nil, types.ErrProxyNoContextDialer
+		return nil, errProxyNoContextDialer
 	}
 
 	// Return dial function that uses context with timeout

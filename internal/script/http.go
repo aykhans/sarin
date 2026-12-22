@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"go.aykhans.me/sarin/internal/types"
 )
 
 // HTTPRequest is a request made by a script through the http.* functions.
@@ -86,19 +84,19 @@ type httpBridge struct {
 }
 
 // It can return the following errors:
-//   - types.ErrScriptHTTPOutsideTransform
-//   - types.ErrScriptHTTPUnavailable
-//   - types.ErrScriptHTTPMethodEmpty
+//   - errHTTPOutsideTransform
+//   - errHTTPUnavailable
+//   - errHTTPMethodEmpty
 //   - any error returned by the doer
 func (b *httpBridge) do(req *HTTPRequest) (*HTTPResponse, error) {
 	if !b.active {
-		return nil, types.ErrScriptHTTPOutsideTransform
+		return nil, errHTTPOutsideTransform
 	}
 	if b.doer == nil {
-		return nil, types.ErrScriptHTTPUnavailable
+		return nil, errHTTPUnavailable
 	}
 	if req.Method == "" {
-		return nil, types.ErrScriptHTTPMethodEmpty
+		return nil, errHTTPMethodEmpty
 	}
 	return b.doer.Do(req)
 }

@@ -63,12 +63,12 @@ type Source struct {
 //
 // A read error names the file or URL itself, as os and net/http errors do.
 // It can return the following errors:
-//   - types.ErrScriptEmpty
+//   - ErrEmpty
 //   - *fs.PathError
 //   - *url.Error
 func LoadSource(ctx context.Context, source string, engineType EngineType) (*Source, error) {
 	if source == "" {
-		return nil, types.ErrScriptEmpty
+		return nil, ErrEmpty
 	}
 
 	var content string
@@ -119,8 +119,8 @@ func LoadSources(ctx context.Context, sources []string, engineType EngineType) (
 // It loads the script (from file/URL/inline), parses it, and verifies
 // that a 'transform' function is defined.
 // It can return the following errors:
-//   - types.ErrScriptEmpty
-//   - types.ErrScriptTransformMissing
+//   - ErrEmpty
+//   - errTransformMissing
 //   - the errors of LoadSource
 func ValidateScript(ctx context.Context, source string, engineType EngineType) error {
 	// Load the script source

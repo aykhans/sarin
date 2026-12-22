@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	lua "github.com/yuin/gopher-lua"
-	"go.aykhans.me/sarin/internal/types"
 )
 
 // registerLuaJSON defines the global json table with encode and decode.
@@ -52,8 +51,8 @@ const luaJSONMaxDepth = 10000
 
 // luaToGo converts a Lua value to a JSON-encodable Go value.
 // It can return the following errors:
-//   - types.ErrScriptJSONCycle
-//   - types.ErrScriptJSONDepth
+//   - errJSONCycle
+//   - errJSONDepth
 func luaToGo(value lua.LValue, visiting map[*lua.LTable]bool) (any, error) {
 	switch v := value.(type) {
 	case *lua.LNilType:
@@ -66,13 +65,13 @@ func luaToGo(value lua.LValue, visiting map[*lua.LTable]bool) (any, error) {
 		return string(v), nil
 	case *lua.LTable:
 		if visiting[v] {
-			return nil, types.ErrScriptJSONCycle
+			return nil, errJSONCycle
 		}
 		// visiting holds the tables on the current path, so its size is the depth.
 		// A table millions of levels deep overflows the Go stack, which is a fatal
 		// error no pcall can catch, so the descent is bounded well before that.
 		if len(visiting) >= luaJSONMaxDepth {
-			return nil, types.ErrScriptJSONDepth
+			return nil, errJSONDepth
 		}
 		visiting[v] = true
 		defer delete(visiting, v)

@@ -1,9 +1,5 @@
 package script
 
-import (
-	"go.aykhans.me/sarin/internal/types"
-)
-
 // Chain holds the loaded script sources and can create engine instances.
 // The sources are loaded once, but engines are created per-worker since they're not thread-safe.
 type Chain struct {
@@ -35,7 +31,7 @@ type Transformer struct {
 // NewTransformer creates engine instances from the chain's sources.
 // Call this once per worker goroutine.
 // It can return the following errors:
-//   - types.ScriptChainError
+//   - ChainError
 func (c *Chain) NewTransformer() (*Transformer, error) {
 	if c.IsEmpty() {
 		return &Transformer{}, nil
@@ -51,7 +47,7 @@ func (c *Chain) NewTransformer() (*Transformer, error) {
 		engine, err := NewLuaEngine(src.Content)
 		if err != nil {
 			t.Close() // Clean up already created engines
-			return nil, types.NewScriptChainError("lua", i, err)
+			return nil, newChainError("lua", i, err)
 		}
 		t.luaEngines = append(t.luaEngines, engine)
 	}
@@ -61,7 +57,7 @@ func (c *Chain) NewTransformer() (*Transformer, error) {
 		engine, err := NewJsEngine(src.Content)
 		if err != nil {
 			t.Close() // Clean up already created engines
-			return nil, types.NewScriptChainError("js", i, err)
+			return nil, newChainError("js", i, err)
 		}
 		t.jsEngines = append(t.jsEngines, engine)
 	}
@@ -72,19 +68,19 @@ func (c *Chain) NewTransformer() (*Transformer, error) {
 // Transform applies all scripts to the request data.
 // Lua scripts run first, then JavaScript scripts.
 // It can return the following errors:
-//   - types.ScriptChainError
+//   - ChainError
 func (t *Transformer) Transform(req *RequestData) error {
 	// Run Lua scripts
 	for i, engine := range t.luaEngines {
 		if err := engine.Transform(req); err != nil {
-			return types.NewScriptChainError("lua", i, err)
+			return newChainError("lua", i, err)
 		}
 	}
 
 	// Run JS scripts
 	for i, engine := range t.jsEngines {
 		if err := engine.Transform(req); err != nil {
-			return types.NewScriptChainError("js", i, err)
+			return newChainError("js", i, err)
 		}
 	}
 

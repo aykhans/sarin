@@ -394,12 +394,12 @@ func (config Config) Validate(ctx context.Context) error {
 	}
 
 	if len(config.Methods) == 0 {
-		addFieldError("method", "", errors.New("is required"))
+		addFieldError("method", "", errRequired)
 	}
 
 	switch {
 	case config.URL == nil:
-		addFieldError("url", "", errors.New("is required"))
+		addFieldError("url", "", errRequired)
 	case !slices.Contains(ValidRequestURLSchemes, config.URL.Scheme):
 		addFieldError("url", config.URL.String(), fmt.Errorf("scheme must be one of %s", strings.Join(ValidRequestURLSchemes, ", ")))
 	case config.URL.Host == "":
@@ -408,9 +408,9 @@ func (config Config) Validate(ctx context.Context) error {
 
 	switch {
 	case config.Concurrency == nil:
-		addFieldError("concurrency", "", errors.New("is required"))
+		addFieldError("concurrency", "", errRequired)
 	case *config.Concurrency == 0:
-		addFieldError("concurrency", "0", errors.New("must be greater than 0"))
+		addFieldError("concurrency", "0", errNotPositive)
 	case *config.Concurrency > 100_000_000:
 		addFieldError("concurrency", strconv.FormatUint(uint64(*config.Concurrency), 10), errors.New("must not exceed 100,000,000"))
 	}
@@ -419,16 +419,16 @@ func (config Config) Validate(ctx context.Context) error {
 	case config.Requests == nil && config.Duration == nil:
 		errs = append(errs, errors.New("either requests or duration is required"))
 	case config.Duration != nil && *config.Duration <= 0:
-		addFieldError("duration", config.Duration.String(), errors.New("must be greater than 0"))
+		addFieldError("duration", config.Duration.String(), errNotPositive)
 	case config.Requests != nil && config.Duration == nil && *config.Requests == 0:
-		addFieldError("requests", "0", errors.New("must be greater than 0"))
+		addFieldError("requests", "0", errNotPositive)
 	}
 
 	switch {
 	case config.Timeout == nil:
-		addFieldError("timeout", "", errors.New("is required"))
+		addFieldError("timeout", "", errRequired)
 	case *config.Timeout < 1:
-		addFieldError("timeout", config.Timeout.String(), errors.New("must be greater than 0"))
+		addFieldError("timeout", config.Timeout.String(), errNotPositive)
 	}
 
 	if config.MaxResponseBody != nil && *config.MaxResponseBody > types.ByteSizeLimit {
@@ -440,11 +440,11 @@ func (config Config) Validate(ctx context.Context) error {
 	}
 
 	if config.ShowConfig == nil {
-		addFieldError("showConfig", "", errors.New("is required"))
+		addFieldError("showConfig", "", errRequired)
 	}
 
 	if config.Progress == nil {
-		addFieldError("progress", "", errors.New("is required"))
+		addFieldError("progress", "", errRequired)
 	} else {
 		switch *config.Progress {
 		case ConfigProgressTypeBar, ConfigProgressTypeNone:
@@ -454,7 +454,7 @@ func (config Config) Validate(ctx context.Context) error {
 	}
 
 	if config.Output == nil {
-		addFieldError("output", "", errors.New("is required"))
+		addFieldError("output", "", errRequired)
 	} else {
 		switch *config.Output {
 		case ConfigOutputTypeTable, ConfigOutputTypeJSON, ConfigOutputTypeYAML, ConfigOutputTypeNone:
@@ -465,11 +465,11 @@ func (config Config) Validate(ctx context.Context) error {
 	}
 
 	if config.Insecure == nil {
-		addFieldError("insecure", "", errors.New("is required"))
+		addFieldError("insecure", "", errRequired)
 	}
 
 	if config.DryRun == nil {
-		addFieldError("dryRun", "", errors.New("is required"))
+		addFieldError("dryRun", "", errRequired)
 	}
 
 	if config.LogLevel != nil {
@@ -598,31 +598,31 @@ func parseConfigFile(ctx context.Context, configFile types.ConfigFile, maxDepth 
 //   - URL reference: "@http://..." or "@https://..."
 //
 // It can return the following errors:
-//   - types.ErrScriptEmpty
-//   - types.ErrScriptSourceEmpty
-//   - types.ErrScriptURLNoHost
+//   - script.ErrEmpty
+//   - errScriptSourceEmpty
+//   - errScriptURLNoHost
 //   - the cause from types.ParseURL
-func validateScriptSource(script string) error {
+func validateScriptSource(scriptSrc string) error {
 	// Empty script is invalid
-	if script == "" {
-		return types.ErrScriptEmpty
+	if scriptSrc == "" {
+		return script.ErrEmpty
 	}
 
 	// Not a file/URL reference, so it's an inline script
-	if !strings.HasPrefix(script, "@") {
+	if !strings.HasPrefix(scriptSrc, "@") {
 		return nil
 	}
 
 	// Escaped @ - it's an inline script starting with literal @
-	if strings.HasPrefix(script, "@@") {
+	if strings.HasPrefix(scriptSrc, "@@") {
 		return nil
 	}
 
 	// It's a file or URL reference, so validate the source
-	source := script[1:] // Remove the @ prefix
+	source := scriptSrc[1:] // Remove the @ prefix
 
 	if source == "" {
-		return types.ErrScriptSourceEmpty
+		return errScriptSourceEmpty
 	}
 
 	// Check if it's a http(s) URL
@@ -632,7 +632,7 @@ func validateScriptSource(script string) error {
 			return fmt.Errorf("invalid URL %q: %w", source, err)
 		}
 		if parsedURL.Host == "" {
-			return types.ErrScriptURLNoHost
+			return errScriptURLNoHost
 		}
 		return nil
 	}
