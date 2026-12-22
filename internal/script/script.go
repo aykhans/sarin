@@ -2,10 +2,10 @@ package script
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -59,9 +59,12 @@ type Source struct {
 //   - File reference: "@/path/to/file" or "@./relative/path"
 //   - URL reference: "@http://..." or "@https://..."
 //
+// A read error names the file or URL itself, as os and net/http errors do.
 // It can return the following errors:
 //   - types.ErrScriptEmpty
-//   - types.ScriptLoadError
+//   - *fs.PathError
+//   - types.HTTPFetchError
+//   - types.HTTPStatusError
 func LoadSource(ctx context.Context, source string, engineType EngineType) (*Source, error) {
 	if source == "" {
 		return nil, types.ErrScriptEmpty
@@ -83,7 +86,7 @@ func LoadSource(ctx context.Context, source string, engineType EngineType) (*Sou
 			content, err = readFile(ref)
 		}
 		if err != nil {
-			return nil, types.NewScriptLoadError(ref, err)
+			return nil, err
 		}
 	default:
 		// Inline script
@@ -97,15 +100,14 @@ func LoadSource(ctx context.Context, source string, engineType EngineType) (*Sou
 }
 
 // LoadSources loads multiple script sources.
-// It can return the following errors:
-//   - types.ErrScriptEmpty
-//   - types.ScriptLoadError
+// An error is prefixed with the script it came from, such as "lua[1]: ".
+// It can return the errors of LoadSource, wrapped.
 func LoadSources(ctx context.Context, sources []string, engineType EngineType) ([]*Source, error) {
 	loaded := make([]*Source, 0, len(sources))
-	for _, src := range sources {
+	for i, src := range sources {
 		source, err := LoadSource(ctx, src, engineType)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s[%d]: %w", engineType, i, err)
 		}
 		loaded = append(loaded, source)
 	}
@@ -118,7 +120,7 @@ func LoadSources(ctx context.Context, sources []string, engineType EngineType) (
 // It can return the following errors:
 //   - types.ErrScriptEmpty
 //   - types.ErrScriptTransformMissing
-//   - types.ScriptLoadError
+//   - the errors of LoadSource
 //   - types.ScriptExecutionError
 //   - types.ScriptUnknownEngineError
 func ValidateScript(ctx context.Context, source string, engineType EngineType) error {
@@ -187,22 +189,11 @@ func fetchURL(ctx context.Context, url string) (string, error) {
 	return string(data), nil
 }
 
-// readFile reads content from a local file.
+// readFile reads content from a local file, relative paths from the working directory.
+// The error keeps the path as the user wrote it.
 // It can return the following errors:
-//   - types.FileReadError
+//   - *fs.PathError
 func readFile(path string) (string, error) {
-	if !filepath.IsAbs(path) {
-		pwd, err := os.Getwd()
-		if err != nil {
-			return "", types.NewFileReadError(path, err)
-		}
-		path = filepath.Join(pwd, path)
-	}
-
 	data, err := os.ReadFile(path) //nolint:gosec
-	if err != nil {
-		return "", types.NewFileReadError(path, err)
-	}
-
-	return string(data), nil
+	return string(data), err
 }

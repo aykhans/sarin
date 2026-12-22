@@ -33,7 +33,7 @@ func NewFileCache(requestTimeout time.Duration) *FileCache {
 // GetOrLoad retrieves a file from cache or loads it using the provided source.
 // The source can be a local file path or an HTTP/HTTPS URL.
 // It can return the following errors:
-//   - types.FileReadError
+//   - *fs.PathError
 //   - types.HTTPFetchError
 //   - types.HTTPStatusError
 func (fc *FileCache) GetOrLoad(source string) (*CachedFile, error) {
@@ -65,11 +65,11 @@ func (fc *FileCache) GetOrLoad(source string) (*CachedFile, error) {
 
 // readLocalFile reads a file from the local filesystem and returns its content and filename.
 // It can return the following errors:
-//   - types.FileReadError
+//   - *fs.PathError
 func (fc *FileCache) readLocalFile(filePath string) ([]byte, string, error) {
 	content, err := os.ReadFile(filePath) //nolint:gosec
 	if err != nil {
-		return nil, "", types.NewFileReadError(filePath, err)
+		return nil, "", err
 	}
 	return content, filepath.Base(filePath), nil
 }

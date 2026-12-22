@@ -12,12 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/lipgloss/v2"
 	"go.aykhans.me/sarin/internal/sarin"
 	"go.aykhans.me/sarin/internal/script"
 	"go.aykhans.me/sarin/internal/types"
 	"go.aykhans.me/sarin/internal/version"
-	utilsErr "go.aykhans.me/utils/errors"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -51,11 +49,6 @@ var (
 	ValidProxySchemes      = []string{"http", "https", "socks5", "socks5h"}
 	ValidRequestURLSchemes = []string{"http", "https"}
 	ValidLogLevels         = []string{"info", "error"}
-)
-
-var (
-	StyleYellow = lipgloss.NewStyle().Foreground(lipgloss.Color("220"))
-	StyleRed    = lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
 )
 
 type IParser interface {
@@ -244,19 +237,16 @@ func (config Config) MarshalYAML() (any, error) {
 }
 
 // Print writes the final config as YAML to stdout.
-// It can return the following errors:
-//   - types.ConfigPrintError
+// It returns the marshal or write error as is, a write error names /dev/stdout.
 func (config Config) Print() error {
 	configYAML, err := yaml.Marshal(config)
 	if err != nil {
-		return types.NewConfigPrintError(err)
+		return err
 	}
 
 	// Write the YAML exactly as marshaled, so a saved file loads back unchanged.
-	if _, err = os.Stdout.Write(configYAML); err != nil {
-		return types.NewConfigPrintError(err)
-	}
-	return nil
+	_, err = os.Stdout.Write(configYAML)
+	return err
 }
 
 func (config *Config) Merge(newConfig *Config) {
@@ -386,117 +376,106 @@ func (config *Config) SetDefaults() {
 	}
 }
 
+// fieldError renders `field "value": reason`, or `field: reason` without a value.
+func fieldError(field, value string, err error) error {
+	if value == "" {
+		return fmt.Errorf("%s: %w", field, err)
+	}
+	return fmt.Errorf("%s %q: %w", field, value, err)
+}
+
 // Validate validates the config fields.
-// It can return the following errors:
-// - types.FieldValidationErrors
+// Fields are named by their YAML keys, the names -show-config prints.
+// It returns one fieldError per problem, joined with errors.Join.
 func (config Config) Validate(ctx context.Context) error {
-	validationErrors := make([]types.FieldValidationError, 0)
+	var errs []error
+	addFieldError := func(field, value string, err error) {
+		errs = append(errs, fieldError(field, value, err))
+	}
 
 	if len(config.Methods) == 0 {
-		validationErrors = append(validationErrors, types.NewFieldValidationError("Method", "", errors.New("method is required")))
+		addFieldError("method", "", errors.New("is required"))
 	}
 
 	switch {
 	case config.URL == nil:
-		validationErrors = append(validationErrors, types.NewFieldValidationError("URL", "", errors.New("URL is required")))
+		addFieldError("url", "", errors.New("is required"))
 	case !slices.Contains(ValidRequestURLSchemes, config.URL.Scheme):
-		validationErrors = append(validationErrors, types.NewFieldValidationError("URL", config.URL.String(), fmt.Errorf("URL scheme must be one of: %s", strings.Join(ValidRequestURLSchemes, ", "))))
+		addFieldError("url", config.URL.String(), fmt.Errorf("scheme must be one of %s", strings.Join(ValidRequestURLSchemes, ", ")))
 	case config.URL.Host == "":
-		validationErrors = append(validationErrors, types.NewFieldValidationError("URL", config.URL.String(), errors.New("URL must have a host")))
+		addFieldError("url", config.URL.String(), errors.New("host is missing"))
 	}
 
 	switch {
 	case config.Concurrency == nil:
-		validationErrors = append(validationErrors, types.NewFieldValidationError("Concurrency", "", errors.New("concurrency count is required")))
+		addFieldError("concurrency", "", errors.New("is required"))
 	case *config.Concurrency == 0:
-		validationErrors = append(validationErrors, types.NewFieldValidationError("Concurrency", "0", errors.New("concurrency must be greater than 0")))
+		addFieldError("concurrency", "0", errors.New("must be greater than 0"))
 	case *config.Concurrency > 100_000_000:
-		validationErrors = append(validationErrors, types.NewFieldValidationError("Concurrency", strconv.FormatUint(uint64(*config.Concurrency), 10), errors.New("concurrency must not exceed 100,000,000")))
+		addFieldError("concurrency", strconv.FormatUint(uint64(*config.Concurrency), 10), errors.New("must not exceed 100,000,000"))
 	}
 
 	switch {
 	case config.Requests == nil && config.Duration == nil:
-		validationErrors = append(validationErrors, types.NewFieldValidationError("Requests / Duration", "", errors.New("either request count or duration must be specified")))
+		errs = append(errs, errors.New("either requests or duration is required"))
 	case config.Duration != nil && *config.Duration <= 0:
-		validationErrors = append(validationErrors, types.NewFieldValidationError("Duration", config.Duration.String(), errors.New("duration must be greater than 0")))
+		addFieldError("duration", config.Duration.String(), errors.New("must be greater than 0"))
 	case config.Requests != nil && config.Duration == nil && *config.Requests == 0:
-		validationErrors = append(validationErrors, types.NewFieldValidationError("Requests", "0", errors.New("request count must be greater than 0")))
+		addFieldError("requests", "0", errors.New("must be greater than 0"))
 	}
 
-	if config.Timeout == nil || *config.Timeout < 1 {
-		validationErrors = append(validationErrors, types.NewFieldValidationError("Timeout", "0", errors.New("timeout must be greater than 0")))
+	switch {
+	case config.Timeout == nil:
+		addFieldError("timeout", "", errors.New("is required"))
+	case *config.Timeout < 1:
+		addFieldError("timeout", config.Timeout.String(), errors.New("must be greater than 0"))
 	}
 
 	if config.MaxResponseBody != nil && *config.MaxResponseBody > types.ByteSizeLimit {
-		validationErrors = append(validationErrors, types.NewFieldValidationError(
-			"MaxResponseBody",
+		addFieldError(
+			"maxResponseBody",
 			types.FormatByteSize(*config.MaxResponseBody),
-			errors.New("max response body must not exceed "+types.FormatByteSize(types.ByteSizeLimit)),
-		))
+			errors.New("must not exceed "+types.FormatByteSize(types.ByteSizeLimit)),
+		)
 	}
 
 	if config.ShowConfig == nil {
-		validationErrors = append(validationErrors, types.NewFieldValidationError("ShowConfig", "", errors.New("showConfig field is required")))
+		addFieldError("showConfig", "", errors.New("is required"))
 	}
 
 	if config.Progress == nil {
-		validationErrors = append(validationErrors, types.NewFieldValidationError("Progress", "", errors.New("progress field is required")))
+		addFieldError("progress", "", errors.New("is required"))
 	} else {
 		switch *config.Progress {
 		case ConfigProgressTypeBar, ConfigProgressTypeNone:
 		default:
-			validationErrors = append(
-				validationErrors,
-				types.NewFieldValidationError(
-					"Progress",
-					string(*config.Progress),
-					fmt.Errorf("progress must be one of: %s, %s", ConfigProgressTypeBar, ConfigProgressTypeNone),
-				),
-			)
+			addFieldError("progress", string(*config.Progress), fmt.Errorf("must be one of %s, %s", ConfigProgressTypeBar, ConfigProgressTypeNone))
 		}
 	}
 
 	if config.Output == nil {
-		validationErrors = append(validationErrors, types.NewFieldValidationError("Output", "", errors.New("output field is required")))
+		addFieldError("output", "", errors.New("is required"))
 	} else {
 		switch *config.Output {
-		case "":
-			validationErrors = append(validationErrors, types.NewFieldValidationError("Output", "", errors.New("output field is required")))
 		case ConfigOutputTypeTable, ConfigOutputTypeJSON, ConfigOutputTypeYAML, ConfigOutputTypeNone:
 		default:
 			validOutputs := []string{string(ConfigOutputTypeTable), string(ConfigOutputTypeJSON), string(ConfigOutputTypeYAML), string(ConfigOutputTypeNone)}
-			validationErrors = append(validationErrors,
-				types.NewFieldValidationError(
-					"Output",
-					string(*config.Output),
-					fmt.Errorf(
-						"output type must be one of: %s",
-						strings.Join(validOutputs, ", "),
-					),
-				),
-			)
+			addFieldError("output", string(*config.Output), fmt.Errorf("must be one of %s", strings.Join(validOutputs, ", ")))
 		}
 	}
 
 	if config.Insecure == nil {
-		validationErrors = append(validationErrors, types.NewFieldValidationError("Insecure", "", errors.New("insecure field is required")))
+		addFieldError("insecure", "", errors.New("is required"))
 	}
 
 	if config.DryRun == nil {
-		validationErrors = append(validationErrors, types.NewFieldValidationError("DryRun", "", errors.New("dryRun field is required")))
+		addFieldError("dryRun", "", errors.New("is required"))
 	}
 
 	if config.LogLevel != nil {
-		for i, level := range sarin.SplitLogLevels(*config.LogLevel) {
+		for _, level := range sarin.SplitLogLevels(*config.LogLevel) {
 			if !slices.Contains(ValidLogLevels, level) {
-				validationErrors = append(
-					validationErrors,
-					types.NewFieldValidationError(
-						fmt.Sprintf("LogLevel[%d]", i),
-						level,
-						fmt.Errorf("log level must be one of: %s", strings.Join(ValidLogLevels, ", ")),
-					),
-				)
+				addFieldError("logLevel", level, fmt.Errorf("must be one of %s", strings.Join(ValidLogLevels, ", ")))
 			}
 		}
 	}
@@ -504,27 +483,18 @@ func (config Config) Validate(ctx context.Context) error {
 	if config.LogFile != nil && *config.LogFile != "" {
 		dir := filepath.Dir(*config.LogFile)
 		if info, err := os.Stat(dir); err != nil {
-			validationErrors = append(
-				validationErrors,
-				types.NewFieldValidationError("LogFile", *config.LogFile, fmt.Errorf("parent directory %q is not accessible", dir)),
-			)
+			addFieldError("logFile", *config.LogFile, err)
 		} else if !info.IsDir() {
-			validationErrors = append(
-				validationErrors,
-				types.NewFieldValidationError("LogFile", *config.LogFile, fmt.Errorf("parent path %q is not a directory", dir)),
-			)
+			addFieldError("logFile", *config.LogFile, fmt.Errorf("%s is not a directory", dir))
 		}
 	}
 
 	for i, proxy := range config.Proxies {
 		if !slices.Contains(ValidProxySchemes, proxy.Scheme) {
-			validationErrors = append(
-				validationErrors,
-				types.NewFieldValidationError(
-					fmt.Sprintf("Proxy[%d]", i),
-					proxy.String(),
-					fmt.Errorf("proxy scheme must be one of: %v", ValidProxySchemes),
-				),
+			addFieldError(
+				fmt.Sprintf("proxy[%d]", i),
+				proxy.String(),
+				fmt.Errorf("scheme must be one of %s", strings.Join(ValidProxySchemes, ", ")),
 			)
 		}
 	}
@@ -533,143 +503,74 @@ func (config Config) Validate(ctx context.Context) error {
 	scriptCtx, scriptCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer scriptCancel()
 
-	for i, scriptSrc := range config.Lua {
-		if err := validateScriptSource(scriptSrc); err != nil {
-			validationErrors = append(
-				validationErrors,
-				types.NewFieldValidationError(fmt.Sprintf("Lua[%d]", i), scriptSrc, err),
-			)
-			continue
-		}
-		// Validate script syntax, ignoring fetches aborted by a stop
-		if err := script.ValidateScript(scriptCtx, scriptSrc, script.EngineTypeLua); err != nil && !errors.Is(err, context.Canceled) {
-			validationErrors = append(
-				validationErrors,
-				types.NewFieldValidationError(fmt.Sprintf("Lua[%d]", i), scriptSrc, err),
-			)
+	// A script is not quoted, since an inline one can span many lines and a file or URL error names its source.
+	validateScripts := func(field string, sources []string, engineType script.EngineType) {
+		for i, scriptSrc := range sources {
+			name := fmt.Sprintf("%s[%d]", field, i)
+			if err := validateScriptSource(scriptSrc); err != nil {
+				addFieldError(name, "", err)
+				continue
+			}
+			// Validate script syntax, ignoring fetches aborted by a stop
+			if err := script.ValidateScript(scriptCtx, scriptSrc, engineType); err != nil && !errors.Is(err, context.Canceled) {
+				addFieldError(name, "", err)
+			}
 		}
 	}
+	validateScripts("lua", config.Lua, script.EngineTypeLua)
+	validateScripts("js", config.Js, script.EngineTypeJavaScript)
 
-	for i, scriptSrc := range config.Js {
-		if err := validateScriptSource(scriptSrc); err != nil {
-			validationErrors = append(
-				validationErrors,
-				types.NewFieldValidationError(fmt.Sprintf("Js[%d]", i), scriptSrc, err),
-			)
-			continue
-		}
-		// Validate script syntax, ignoring fetches aborted by a stop
-		if err := script.ValidateScript(scriptCtx, scriptSrc, script.EngineTypeJavaScript); err != nil && !errors.Is(err, context.Canceled) {
-			validationErrors = append(
-				validationErrors,
-				types.NewFieldValidationError(fmt.Sprintf("Js[%d]", i), scriptSrc, err),
-			)
-		}
-	}
+	errs = append(errs, ValidateTemplates(&config)...)
 
-	templateErrors := ValidateTemplates(&config)
-	validationErrors = append(validationErrors, templateErrors...)
-
-	if len(validationErrors) > 0 {
-		return types.NewFieldValidationErrors(validationErrors)
-	}
-
-	return nil
+	return errors.Join(errs...)
 }
 
-// ReadAllConfigs reads all config sources and returns early if ctx is cancelled.
-func ReadAllConfigs(ctx context.Context) *Config {
-	envParser := NewConfigENVParser("SARIN")
-	envConfig, err := envParser.Parse()
-	_ = utilsErr.MustHandle(err,
-		utilsErr.OnType(func(err types.FieldParseErrors) error {
-			printParseErrors("ENV", err.Errors...)
-			fmt.Println()
-			os.Exit(1)
-			return nil
-		}),
-	)
+// ReadAllConfigs reads the CLI, env and config file sources and merges them.
+// The command line is read first, so -h and -v work whatever the env holds.
+// It prints nothing, the caller reports what it returns.
+// It can return the following errors:
+// - flag.ErrHelp
+// - ErrVersion
+// - types.UsageError
+// - the errors of ConfigENVParser.Parse and ConfigFileParser.Parse
+// - the context error, once ctx is cancelled
+func ReadAllConfigs(ctx context.Context) (*Config, error) {
+	cliConfig, err := NewConfigCLIParser(os.Args).Parse()
+	if err != nil {
+		return nil, err
+	}
 
-	cliParser := NewConfigCLIParser(os.Args)
-	cliConf, err := cliParser.Parse()
-	_ = utilsErr.MustHandle(err,
-		utilsErr.OnType(func(err types.CLIUnexpectedArgsError) error {
-			cliParser.PrintHelp()
-			fmt.Fprint(os.Stderr, lipgloss.Sprintln(
-				StyleYellow.Render(
-					"\nUnexpected CLI arguments provided: ",
-				)+strings.Join(err.Args, ", "),
-			))
-			os.Exit(1)
-			return nil
-		}),
-		utilsErr.OnType(func(err types.FieldParseErrors) error {
-			cliParser.PrintHelp()
-			fmt.Println()
-			printParseErrors("CLI", err.Errors...)
-			os.Exit(1)
-			return nil
-		}),
-	)
+	envConfig, err := NewConfigENVParser("SARIN").Parse()
+	if err != nil {
+		return nil, err
+	}
 
-	for _, configFile := range append(envConfig.Files, cliConf.Files...) {
+	for _, configFile := range append(envConfig.Files, cliConfig.Files...) {
 		fileConfig, err := parseConfigFile(ctx, configFile, 10)
-		if err != nil && ctx.Err() != nil {
-			return envConfig
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
 		}
-
-		// A nested configFile fails under its own name, not the one given on the command line.
-		path := configFile.Path()
-		if configFileErr, ok := errors.AsType[types.ConfigFileError](err); ok {
-			path = configFileErr.Path
-		}
-
-		_ = utilsErr.MustHandle(err,
-			utilsErr.OnType(func(err types.ConfigFileReadError) error {
-				cliParser.PrintHelp()
-				fmt.Fprint(os.Stderr, lipgloss.Sprintln(
-					StyleYellow.Render(
-						fmt.Sprintf("\nFailed to read config file (%s): ", path)+err.Error(),
-					),
-				))
-				os.Exit(1)
-				return nil
-			}),
-			utilsErr.OnType(func(err types.UnmarshalError) error {
-				fmt.Fprint(os.Stderr, lipgloss.Sprintln(
-					StyleYellow.Render(
-						fmt.Sprintf("\nFailed to parse config file (%s): ", path)+err.Error(),
-					),
-				))
-				os.Exit(1)
-				return nil
-			}),
-			utilsErr.OnType(func(err types.FieldParseErrors) error {
-				printParseErrors(fmt.Sprintf("CONFIG FILE '%s'", path), err.Errors...)
-				os.Exit(1)
-				return nil
-			}),
-		)
 
 		envConfig.Merge(fileConfig)
 	}
 
-	envConfig.Merge(cliConf)
+	envConfig.Merge(cliConfig)
 
-	return envConfig
+	return envConfig, nil
 }
 
 // parseConfigFile recursively parses a config file and its nested files up to maxDepth levels.
 // Returns the merged configuration or an error if parsing fails.
-// It can return the following errors, each wrapped in a types.ConfigFileError naming the file:
-// - types.ConfigFileReadError
-// - types.UnmarshalError
-// - types.FieldParseErrors
+// Each error names the file it came from, so a nested file fails under its own name.
+// It can return the errors of ConfigFileParser.Parse.
 func parseConfigFile(ctx context.Context, configFile types.ConfigFile, maxDepth int) (*Config, error) {
 	configFileParser := NewConfigFileParser(configFile)
 	fileConfig, err := configFileParser.ParseContext(ctx)
 	if err != nil {
-		return nil, types.NewConfigFileError(configFile.Path(), err)
+		return nil, err
 	}
 
 	if maxDepth <= 0 {
@@ -700,7 +601,7 @@ func parseConfigFile(ctx context.Context, configFile types.ConfigFile, maxDepth 
 //   - types.ErrScriptEmpty
 //   - types.ErrScriptSourceEmpty
 //   - types.ErrScriptURLNoHost
-//   - types.URLParseError
+//   - the cause from types.ParseURL
 func validateScriptSource(script string) error {
 	// Empty script is invalid
 	if script == "" {
@@ -726,9 +627,9 @@ func validateScriptSource(script string) error {
 
 	// Check if it's a http(s) URL
 	if strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://") {
-		parsedURL, err := url.Parse(source)
+		parsedURL, err := types.ParseURL(source)
 		if err != nil {
-			return types.NewURLParseError(source, err)
+			return fmt.Errorf("invalid URL %q: %w", source, err)
 		}
 		if parsedURL.Host == "" {
 			return types.ErrScriptURLNoHost
@@ -738,18 +639,4 @@ func validateScriptSource(script string) error {
 
 	// It's a file path, already checked to be non-empty above
 	return nil
-}
-
-func printParseErrors(parserName string, errors ...types.FieldParseError) {
-	for _, fieldErr := range errors {
-		if fieldErr.Value == "" {
-			fmt.Fprint(os.Stderr, lipgloss.Sprintln(
-				StyleYellow.Render(fmt.Sprintf("[%s] Field '%s': ", parserName, fieldErr.Field))+fieldErr.Err.Error(),
-			))
-		} else {
-			fmt.Fprint(os.Stderr, lipgloss.Sprintln(
-				StyleYellow.Render(fmt.Sprintf("[%s] Field '%s' (%s): ", parserName, fieldErr.Field, fieldErr.Value))+fieldErr.Err.Error(),
-			))
-		}
-	}
 }

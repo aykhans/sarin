@@ -3,7 +3,6 @@ package sarin
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"net/url"
@@ -321,7 +320,9 @@ func (s sarin) GetResponses() *SarinResponseData {
 	return s.responses
 }
 
-func (s sarin) Start(stopCtrl *StopController) {
+// Start runs the load test until every request is sent or the run is stopped.
+// It can return the error from opening the log file, a *fs.PathError.
+func (s sarin) Start(stopCtrl *StopController) error {
 	var workersWG sync.WaitGroup
 
 	var counter atomic.Uint64
@@ -341,14 +342,12 @@ func (s sarin) Start(stopCtrl *StopController) {
 	// (i.e. logs are enabled and not redirected to a file).
 	runTUI := showProgressBar || (onTerminal && (s.logInfo || s.logError) && s.logFile == "")
 
-	// Open the log file up front, before registering any defer, so a bad path
-	// exits cleanly.
+	// Open the log file up front, before anything starts, so a bad path stops nothing midway.
 	var logFile *os.File
 	if s.logFile != "" {
 		f, err := os.OpenFile(s.logFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "failed to open log file "+s.logFile+": "+err.Error())
-			os.Exit(1)
+			return err
 		}
 		defer f.Close() //nolint:errcheck
 		logFile = f
@@ -407,6 +406,8 @@ func (s sarin) Start(stopCtrl *StopController) {
 		// Wait until progress streaming has completely stopped
 		<-streamCh
 	}
+
+	return nil
 }
 
 // newWriterLog builds the loggers that write formatted lines to w (a log file or

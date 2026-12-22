@@ -128,7 +128,6 @@ github.com/yuin/gopher-lua/parse
 github.com/yuin/gopher-lua/pm
 # go.aykhans.me/utils v1.0.7
 ## explicit; go 1.25.0
-go.aykhans.me/utils/errors
 go.aykhans.me/utils/parser
 go.aykhans.me/utils/slice
 # go.yaml.in/yaml/v4 v4.0.0

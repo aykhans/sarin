@@ -1,10 +1,11 @@
 package config
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -61,6 +62,9 @@ func NewConfigCLIParser(args []string) *ConfigCLIParser {
 	return &ConfigCLIParser{args: args}
 }
 
+// ErrVersion is returned when -v asks for the version instead of a run, as flag.ErrHelp is for -h.
+var ErrVersion = errors.New("version requested")
+
 type stringSliceArg []string
 
 func (arg *stringSliceArg) String() string {
@@ -72,14 +76,52 @@ func (arg *stringSliceArg) Set(value string) error {
 	return nil
 }
 
-// Parse parses command-line arguments into a Config object.
-// It can return the following errors:
-// - types.CLIUnexpectedArgsError
-// - types.FieldParseErrors
-func (parser ConfigCLIParser) Parse() (*Config, error) {
-	flagSet := flag.NewFlagSet("sarin", flag.ExitOnError)
+// urlArg parses while the flag is read, so a bad URL fails like any other bad flag value.
+type urlArg struct {
+	url *url.URL
+}
 
-	flagSet.Usage = func() { parser.PrintHelp() }
+func (arg *urlArg) String() string {
+	if arg.url == nil {
+		return ""
+	}
+	return arg.url.String()
+}
+
+func (arg *urlArg) Set(value string) error {
+	parsed, err := types.ParseURL(value)
+	if err != nil {
+		return err
+	}
+	arg.url = parsed
+	return nil
+}
+
+// proxiesArg parses each proxy while the flag is read, like urlArg.
+type proxiesArg types.Proxies
+
+func (arg *proxiesArg) String() string {
+	values := make([]string, len(*arg))
+	for i, proxy := range *arg {
+		values[i] = proxy.String()
+	}
+	return strings.Join(values, ",")
+}
+
+func (arg *proxiesArg) Set(value string) error {
+	return (*types.Proxies)(arg).Parse(value)
+}
+
+// Parse parses command-line arguments into a Config object.
+// It prints nothing, the caller reports what it returns.
+// It can return the following errors:
+// - flag.ErrHelp
+// - ErrVersion
+// - types.UsageError
+func (parser ConfigCLIParser) Parse() (*Config, error) {
+	flagSet := flag.NewFlagSet("sarin", flag.ContinueOnError)
+	flagSet.SetOutput(io.Discard)
+	flagSet.Usage = func() {}
 
 	var (
 		config = &Config{}
@@ -98,13 +140,13 @@ func (parser ConfigCLIParser) Parse() (*Config, error) {
 		dryRun       bool
 
 		// Request config
-		urlInput        string
+		urlInput        urlArg
 		methods         = stringSliceArg{}
 		bodies          = stringSliceArg{}
 		params          = stringSliceArg{}
 		headers         = stringSliceArg{}
 		cookies         = stringSliceArg{}
-		proxies         = stringSliceArg{}
+		proxies         = proxiesArg{}
 		values          = stringSliceArg{}
 		timeout         time.Duration
 		maxResponseBody byteSize
@@ -149,8 +191,8 @@ func (parser ConfigCLIParser) Parse() (*Config, error) {
 		flagSet.BoolVar(&dryRun, "z", false, "Run without sending the generated requests")
 
 		// Request config
-		flagSet.StringVar(&urlInput, "url", "", "Target URL for the request")
-		flagSet.StringVar(&urlInput, "U", "", "Target URL for the request")
+		flagSet.Var(&urlInput, "url", "Target URL for the request")
+		flagSet.Var(&urlInput, "U", "Target URL for the request")
 
 		flagSet.Var(&methods, "method", "HTTP method for the request")
 		flagSet.Var(&methods, "M", "HTTP method for the request")
@@ -189,21 +231,21 @@ func (parser ConfigCLIParser) Parse() (*Config, error) {
 
 	// Parse the specific arguments provided to the parser, skipping the program name.
 	if err := flagSet.Parse(parser.args[1:]); err != nil {
-		panic(err)
+		if errors.Is(err, flag.ErrHelp) {
+			return nil, err
+		}
+		return nil, types.NewUsageError(err)
 	}
 
-	// Check for any unexpected non-flag arguments remaining after parsing.
+	// Name the first leftover argument, as GNU tools report an extra operand.
 	if args := flagSet.Args(); len(args) > 0 {
-		return nil, types.NewCLIUnexpectedArgsError(args)
+		return nil, types.NewUsageError(fmt.Errorf("unexpected argument %q", args[0]))
 	}
 
 	if version {
-		fmt.Printf("Version: %s\nGit Commit: %s\nBuild Date: %s\nGo Version: %s\n",
-			versionpkg.Version, versionpkg.GitCommit, versionpkg.BuildDate, versionpkg.GoVersion)
-		os.Exit(0)
+		return nil, ErrVersion
 	}
 
-	var fieldParseErrors []types.FieldParseError
 	// Iterate over flags that were explicitly set on the command line.
 	flagSet.Visit(func(flagVar *flag.Flag) {
 		switch flagVar.Name {
@@ -233,12 +275,7 @@ func (parser ConfigCLIParser) Parse() (*Config, error) {
 
 		// Request config
 		case "url", "U":
-			urlParsed, err := url.Parse(urlInput)
-			if err != nil {
-				fieldParseErrors = append(fieldParseErrors, types.NewFieldParseError("url", urlInput, err))
-			} else {
-				config.URL = urlParsed
-			}
+			config.URL = urlInput.url
 		case "method", "M":
 			config.Methods = append(config.Methods, methods...)
 		case "body", "B":
@@ -250,15 +287,7 @@ func (parser ConfigCLIParser) Parse() (*Config, error) {
 		case "cookie", "C":
 			config.Cookies.Parse(cookies...)
 		case "proxy", "X":
-			for i, proxy := range proxies {
-				err := config.Proxies.Parse(proxy)
-				if err != nil {
-					fieldParseErrors = append(
-						fieldParseErrors,
-						types.NewFieldParseError(fmt.Sprintf("proxy[%d]", i), proxy, err),
-					)
-				}
-			}
+			config.Proxies = types.Proxies(proxies)
 		case "values", "V":
 			config.Values = append(config.Values, values...)
 		case "timeout", "T":
@@ -274,15 +303,12 @@ func (parser ConfigCLIParser) Parse() (*Config, error) {
 		}
 	})
 
-	if len(fieldParseErrors) > 0 {
-		return nil, types.NewFieldParseErrors(fieldParseErrors)
-	}
-
 	return config, nil
 }
 
-func (parser ConfigCLIParser) PrintHelp() {
-	fmt.Printf(
+// PrintHelp writes the -h text to w, which is stdout since help is requested output.
+func PrintHelp(w io.Writer) error {
+	_, err := fmt.Fprintf(w,
 		cliUsageText+"\n",
 		Defaults.ShowConfig,
 		Defaults.Concurrency,
@@ -296,4 +322,12 @@ func (parser ConfigCLIParser) PrintHelp() {
 		types.FormatByteSize(Defaults.MaxResponseBody),
 		Defaults.Insecure,
 	)
+	return err
+}
+
+// PrintVersion writes the -v text to w.
+func PrintVersion(w io.Writer) error {
+	_, err := fmt.Fprintf(w, "Version: %s\nGit Commit: %s\nBuild Date: %s\nGo Version: %s\n",
+		versionpkg.Version, versionpkg.GitCommit, versionpkg.BuildDate, versionpkg.GoVersion)
+	return err
 }

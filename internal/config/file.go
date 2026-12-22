@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -30,10 +29,12 @@ func NewConfigFileParser(configFile types.ConfigFile) *ConfigFileParser {
 }
 
 // Parse parses config file arguments into a Config object.
+// A read error names the file itself, as os and net/http errors do.
 // It can return the following errors:
-// - types.ConfigFileReadError
-// - types.UnmarshalError
-// - types.FieldParseErrors
+// - *fs.PathError
+// - types.HTTPFetchError
+// - types.HTTPStatusError
+// - types.FileError values joined with errors.Join, for problems in the content
 func (parser ConfigFileParser) Parse() (*Config, error) {
 	return parser.ParseContext(context.Background())
 }
@@ -46,7 +47,7 @@ func (parser ConfigFileParser) ParseContext(parent context.Context) (*Config, er
 
 	configFileData, err := fetchFile(ctx, parser.configFile.Path())
 	if err != nil {
-		return nil, types.NewConfigFileReadError(err)
+		return nil, err
 	}
 
 	switch parser.configFile.Type() {
@@ -59,7 +60,7 @@ func (parser ConfigFileParser) ParseContext(parent context.Context) (*Config, er
 
 // fetchFile retrieves file contents from a local path or HTTP/HTTPS URL.
 // It can return the following errors:
-//   - types.FileReadError
+//   - *fs.PathError
 //   - types.HTTPFetchError
 //   - types.HTTPStatusError
 func fetchFile(ctx context.Context, src string) ([]byte, error) {
@@ -105,26 +106,45 @@ func fetchHTTP(ctx context.Context, url string) ([]byte, error) {
 	return data, nil
 }
 
-// fetchLocal reads file contents from the local filesystem.
-// It resolves relative paths from the current working directory.
+// fetchLocal reads file contents from the local filesystem, relative paths from the working directory.
+// The error keeps the path as the user wrote it.
 // It can return the following errors:
-//   - types.FileReadError
+//   - *fs.PathError
 func fetchLocal(src string) ([]byte, error) {
-	path := src
-	if !filepath.IsAbs(src) {
-		pwd, err := os.Getwd()
-		if err != nil {
-			return nil, types.NewFileReadError(src, err)
-		}
-		path = filepath.Join(pwd, src)
+	return os.ReadFile(src) //nolint:gosec
+}
+
+// urlField parses while decoding, so a bad URL is reported at its line.
+type urlField url.URL
+
+func (field *urlField) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.ScalarNode {
+		return fmt.Errorf("expected a URL, but got %s", yamlNodeName(node))
 	}
 
-	data, err := os.ReadFile(path) //nolint:gosec
+	parsed, err := types.ParseURL(node.Value)
 	if err != nil {
-		return nil, types.NewFileReadError(path, err)
+		return fmt.Errorf("invalid URL %q: %w", node.Value, err)
+	}
+	*field = urlField(*parsed)
+	return nil
+}
+
+// proxiesField parses each proxy while decoding, so a bad one is reported at its line.
+type proxiesField types.Proxies
+
+func (field *proxiesField) UnmarshalYAML(node *yaml.Node) error {
+	var values stringOrSliceField
+	if err := values.UnmarshalYAML(node); err != nil {
+		return err
 	}
 
-	return data, nil
+	for _, value := range values {
+		if err := (*types.Proxies)(field).Parse(value); err != nil {
+			return fmt.Errorf("invalid proxy %q: %w", value, err)
+		}
+	}
+	return nil
 }
 
 type stringOrSliceField []string
@@ -220,13 +240,13 @@ type configYAML struct {
 	Progress        *string            `yaml:"progress"`
 	Output          *string            `yaml:"output"`
 	DryRun          *bool              `yaml:"dryRun"`
-	URL             *string            `yaml:"url"`
+	URL             *urlField          `yaml:"url"`
 	Method          stringOrSliceField `yaml:"method"`
 	Bodies          stringOrSliceField `yaml:"body"`
 	Params          keyValuesField     `yaml:"params"`
 	Headers         keyValuesField     `yaml:"headers"`
 	Cookies         keyValuesField     `yaml:"cookies"`
-	Proxies         stringOrSliceField `yaml:"proxy"`
+	Proxies         proxiesField       `yaml:"proxy"`
 	Values          stringOrSliceField `yaml:"values"`
 	Timeout         *time.Duration     `yaml:"timeout"`
 	MaxResponseBody *byteSize          `yaml:"maxResponseBody"`
@@ -236,20 +256,19 @@ type configYAML struct {
 }
 
 // ParseYAML parses YAML config file arguments into a Config object.
-// It can return the following errors:
-// - types.UnmarshalError
-// - types.FieldParseErrors
+// It returns each problem as a types.FileError naming the file and line, joined with errors.Join.
 func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 	var (
 		config     = &Config{}
 		parsedData = &configYAML{}
+		path       = parser.configFile.Path()
 	)
 
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	// The decoder returns a bare io.EOF for an empty file, errors.Is would also match a wrapped one.
 	if err := decoder.Decode(parsedData); err != nil && err != io.EOF { //nolint:errorlint
-		return nil, types.NewUnmarshalError(yamlError(err))
+		return nil, yamlFileErrors(path, err)
 	}
 
 	// Decode reads one document, so anything after the first "---" would be dropped silently.
@@ -260,14 +279,12 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 			break
 		}
 		if err != nil {
-			return nil, types.NewUnmarshalError(yamlError(err))
+			return nil, yamlFileErrors(path, err)
 		}
 		if !isEmptyDocument(&next) {
-			return nil, types.NewUnmarshalError(types.ErrYAMLMultipleDocuments)
+			return nil, types.NewFileError(path, next.Line, types.ErrYAMLMultipleDocuments)
 		}
 	}
-
-	var fieldParseErrors []types.FieldParseError
 
 	config.ShowConfig = parsedData.ShowConfig
 
@@ -292,15 +309,7 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 	}
 
 	config.DryRun = parsedData.DryRun
-
-	if parsedData.URL != nil {
-		urlParsed, err := url.Parse(*parsedData.URL)
-		if err != nil {
-			fieldParseErrors = append(fieldParseErrors, types.NewFieldParseError("url", *parsedData.URL, err))
-		} else {
-			config.URL = urlParsed
-		}
-	}
+	config.URL = (*url.URL)(parsedData.URL)
 
 	config.Methods = append(config.Methods, parsedData.Method...)
 	config.Bodies = append(config.Bodies, parsedData.Bodies...)
@@ -313,16 +322,7 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 	for _, kv := range parsedData.Cookies {
 		config.Cookies = append(config.Cookies, types.Cookie(kv))
 	}
-
-	for i, proxy := range parsedData.Proxies {
-		err := config.Proxies.Parse(proxy)
-		if err != nil {
-			fieldParseErrors = append(
-				fieldParseErrors,
-				types.NewFieldParseError(fmt.Sprintf("proxy[%d]", i), proxy, err),
-			)
-		}
-	}
+	config.Proxies = append(config.Proxies, parsedData.Proxies...)
 
 	config.Values = append(config.Values, parsedData.Values...)
 	config.Timeout = parsedData.Timeout
@@ -332,10 +332,6 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 	config.Insecure = parsedData.Insecure
 	config.Lua = append(config.Lua, parsedData.Lua...)
 	config.Js = append(config.Js, parsedData.Js...)
-
-	if len(fieldParseErrors) > 0 {
-		return nil, types.NewFieldParseErrors(fieldParseErrors)
-	}
 
 	return config, nil
 }
@@ -353,35 +349,33 @@ func isEmptyDocument(node *yaml.Node) bool {
 	return root.Kind == yaml.ScalarNode && root.Tag == "!!null"
 }
 
-// yamlError rewrites yaml decode errors so they read like config file errors.
+// yamlFileErrors turns yaml decode errors into one types.FileError per problem, joined.
 // Errors from building the config arrive collected, everything earlier arrives on its own.
-func yamlError(err error) error {
-	var loadErrors *yaml.LoadErrors
-	if errors.As(err, &loadErrors) && len(loadErrors.Errors) > 0 {
-		var builder strings.Builder
+func yamlFileErrors(path string, err error) error {
+	if loadErrors, ok := errors.AsType[*yaml.LoadErrors](err); ok && len(loadErrors.Errors) > 0 {
+		fileErrors := make([]error, len(loadErrors.Errors))
 		for i, loadError := range loadErrors.Errors {
-			if i > 0 {
-				builder.WriteString("\n")
-			}
-			builder.WriteString(yamlErrorText(loadError))
+			fileErrors[i] = yamlFileError(path, loadError)
 		}
-		return errors.New(builder.String())
+		return errors.Join(fileErrors...)
 	}
 
 	if loadError, ok := errors.AsType[*yaml.LoadError](err); ok {
-		return errors.New(yamlErrorText(loadError))
+		return yamlFileError(path, loadError)
 	}
 
-	return err
+	return types.NewFileError(path, 0, err)
 }
 
-// yamlErrorText renders one error as "line 3: while scanning a plain scalar: found a tab character".
+// yamlFileError places one error at the line where reading gave up.
+func yamlFileError(path string, loadError *yaml.LoadError) error {
+	return types.NewFileError(path, loadError.Mark.Line, errors.New(yamlErrorText(loadError)))
+}
+
+// yamlErrorText renders one error as "while scanning a plain scalar: found a tab character".
 // The mark is where reading gave up and the context mark starts the construct that broke.
 func yamlErrorText(loadError *yaml.LoadError) string {
 	var builder strings.Builder
-	if loadError.Mark.Line > 0 {
-		fmt.Fprintf(&builder, "line %d: ", loadError.Mark.Line)
-	}
 	if loadError.ContextMsg != "" {
 		builder.WriteString(loadError.ContextMsg)
 		builder.WriteString(": ")

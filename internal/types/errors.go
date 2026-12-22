@@ -3,7 +3,7 @@ package types
 import (
 	"errors"
 	"fmt"
-	"strings"
+	"net/url"
 )
 
 // ======================================== General ========================================
@@ -12,8 +12,8 @@ var (
 	errNoError = errors.New("no error (internal)")
 
 	ErrByteSizeInvalid = errors.New(
-		"invalid value for size, expected a whole number of bytes or a whole number with a unit: " +
-			"B, KB, MB, GB, TB (1000 based) or KiB, MiB, GiB, TiB (1024 based), e.g. '1048576', '10MiB', '2MB'",
+		"expected a whole number of bytes or a whole number with a unit: " +
+			"B, KB, MB, GB, TB (1000 based) or KiB, MiB, GiB, TiB (1024 based), e.g. 1048576, 10MiB, 2MB",
 	)
 
 	ErrRemoteFileTooLarge = errors.New("remote file exceeds " + FormatByteSize(RemoteFetchLimit))
@@ -23,155 +23,37 @@ var (
 	ErrYAMLMultipleDocuments = errors.New("expected a single YAML document, but found more than one")
 )
 
-type FieldParseError struct {
-	Field string
-	Value string
-	Err   error
+// FileError is an error in the content of a config file, at Line when it is known.
+// It renders the way compilers do, "config.yaml:3: unknown key".
+type FileError struct {
+	Path string
+	Line int
+	Err  error
 }
 
-var _ error = FieldParseError{}
+var _ error = FileError{}
 
-func NewFieldParseError(field string, value string, err error) FieldParseError {
+func NewFileError(path string, line int, err error) FileError {
 	if err == nil {
 		err = errNoError
 	}
-	return FieldParseError{field, value, err}
+	return FileError{path, line, err}
 }
 
-func (e FieldParseError) Error() string {
-	return fmt.Sprintf("Field '%s' parse failed: %v", e.Field, e.Err)
+func (e FileError) Error() string {
+	if e.Line > 0 {
+		return fmt.Sprintf("%s:%d: %v", e.Path, e.Line, e.Err)
+	}
+	return e.Path + ": " + e.Err.Error()
 }
 
-func (e FieldParseError) Unwrap() error {
+func (e FileError) Unwrap() error {
 	return e.Err
-}
-
-type FieldParseErrors struct {
-	Errors []FieldParseError
-}
-
-var _ error = FieldParseErrors{}
-
-func NewFieldParseErrors(fieldParseErrors []FieldParseError) FieldParseErrors {
-	return FieldParseErrors{fieldParseErrors}
-}
-
-func (e FieldParseErrors) Error() string {
-	if len(e.Errors) == 0 {
-		return "No field parse errors"
-	}
-	if len(e.Errors) == 1 {
-		return e.Errors[0].Error()
-	}
-
-	var builder strings.Builder
-	for i, err := range e.Errors {
-		if i > 0 {
-			builder.WriteString("\n")
-		}
-		builder.WriteString(err.Error())
-	}
-
-	return builder.String()
-}
-
-type FieldValidationError struct {
-	Field string
-	Value string
-	Err   error
-}
-
-var _ error = FieldValidationError{}
-
-func NewFieldValidationError(field string, value string, err error) FieldValidationError {
-	if err == nil {
-		err = errNoError
-	}
-	return FieldValidationError{field, value, err}
-}
-
-func (e FieldValidationError) Error() string {
-	return fmt.Sprintf("Field '%s' validation failed: %v", e.Field, e.Err)
-}
-
-func (e FieldValidationError) Unwrap() error {
-	return e.Err
-}
-
-type FieldValidationErrors struct {
-	Errors []FieldValidationError
-}
-
-var _ error = FieldValidationErrors{}
-
-func NewFieldValidationErrors(fieldValidationErrors []FieldValidationError) FieldValidationErrors {
-	return FieldValidationErrors{fieldValidationErrors}
-}
-
-func (e FieldValidationErrors) Error() string {
-	if len(e.Errors) == 0 {
-		return "No field validation errors"
-	}
-	if len(e.Errors) == 1 {
-		return e.Errors[0].Error()
-	}
-
-	var builder strings.Builder
-	for i, err := range e.Errors {
-		if i > 0 {
-			builder.WriteString("\n")
-		}
-		builder.WriteString(err.Error())
-	}
-
-	return builder.String()
-}
-
-type UnmarshalError struct {
-	error error
-}
-
-var _ error = UnmarshalError{}
-
-func NewUnmarshalError(err error) UnmarshalError {
-	if err == nil {
-		err = errNoError
-	}
-	return UnmarshalError{err}
-}
-
-func (e UnmarshalError) Error() string {
-	return "Unmarshal error: " + e.error.Error()
-}
-
-func (e UnmarshalError) Unwrap() error {
-	return e.error
 }
 
 // ======================================== General I/O ========================================
 
-type FileReadError struct {
-	Path string
-	Err  error
-}
-
-var _ error = FileReadError{}
-
-func NewFileReadError(path string, err error) FileReadError {
-	if err == nil {
-		err = errNoError
-	}
-	return FileReadError{path, err}
-}
-
-func (e FileReadError) Error() string {
-	return fmt.Sprintf("failed to read file %s: %v", e.Path, e.Err)
-}
-
-func (e FileReadError) Unwrap() error {
-	return e.Err
-}
-
+// HTTPFetchError is a GET that could not complete, rendered like the error net/http returns.
 type HTTPFetchError struct {
 	URL string
 	Err error
@@ -179,21 +61,26 @@ type HTTPFetchError struct {
 
 var _ error = HTTPFetchError{}
 
-func NewHTTPFetchError(url string, err error) HTTPFetchError {
+// NewHTTPFetchError keeps the cause without the *url.Error wrapper, whose text already names the URL.
+func NewHTTPFetchError(rawURL string, err error) HTTPFetchError {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		err = urlErr.Err
+	}
 	if err == nil {
 		err = errNoError
 	}
-	return HTTPFetchError{url, err}
+	return HTTPFetchError{rawURL, err}
 }
 
 func (e HTTPFetchError) Error() string {
-	return fmt.Sprintf("failed to fetch %s: %v", e.URL, e.Err)
+	return fmt.Sprintf("Get %q: %v", e.URL, e.Err)
 }
 
 func (e HTTPFetchError) Unwrap() error {
 	return e.Err
 }
 
+// HTTPStatusError is a GET answered with a status other than 200 OK.
 type HTTPStatusError struct {
 	URL        string
 	StatusCode int
@@ -202,34 +89,12 @@ type HTTPStatusError struct {
 
 var _ error = HTTPStatusError{}
 
-func NewHTTPStatusError(url string, statusCode int, status string) HTTPStatusError {
-	return HTTPStatusError{url, statusCode, status}
+func NewHTTPStatusError(rawURL string, statusCode int, status string) HTTPStatusError {
+	return HTTPStatusError{rawURL, statusCode, status}
 }
 
 func (e HTTPStatusError) Error() string {
-	return fmt.Sprintf("HTTP %d %s (url: %s)", e.StatusCode, e.Status, e.URL)
-}
-
-type URLParseError struct {
-	URL string
-	Err error
-}
-
-var _ error = URLParseError{}
-
-func NewURLParseError(url string, err error) URLParseError {
-	if err == nil {
-		err = errNoError
-	}
-	return URLParseError{url, err}
-}
-
-func (e URLParseError) Error() string {
-	return fmt.Sprintf("invalid URL %q: %v", e.URL, e.Err)
-}
-
-func (e URLParseError) Unwrap() error {
-	return e.Err
+	return fmt.Sprintf("Get %q: %s", e.URL, e.Status)
 }
 
 // ======================================== Template ========================================
@@ -269,31 +134,10 @@ func NewJSONEncodeError(err error) JSONEncodeError {
 }
 
 func (e JSONEncodeError) Error() string {
-	return "json_Encode failed: " + e.Err.Error()
+	return "json_Encode: " + e.Err.Error()
 }
 
 func (e JSONEncodeError) Unwrap() error {
-	return e.Err
-}
-
-type TemplateParseError struct {
-	Err error
-}
-
-var _ error = TemplateParseError{}
-
-func NewTemplateParseError(err error) TemplateParseError {
-	if err == nil {
-		err = errNoError
-	}
-	return TemplateParseError{err}
-}
-
-func (e TemplateParseError) Error() string {
-	return "template parse error: " + e.Err.Error()
-}
-
-func (e TemplateParseError) Unwrap() error {
 	return e.Err
 }
 
@@ -320,87 +164,26 @@ func (e TemplateRenderError) Unwrap() error {
 
 // ======================================== CLI ========================================
 
-type CLIUnexpectedArgsError struct {
-	Args []string
+// UsageError is a command line the parser rejected, which exits with status 2.
+type UsageError struct {
+	Err error
 }
 
-var _ error = CLIUnexpectedArgsError{}
+var _ error = UsageError{}
 
-func NewCLIUnexpectedArgsError(args []string) CLIUnexpectedArgsError {
-	return CLIUnexpectedArgsError{args}
-}
-
-func (e CLIUnexpectedArgsError) Error() string {
-	return fmt.Sprintf("CLI received unexpected arguments: %v", strings.Join(e.Args, ","))
-}
-
-// ======================================== Config File ========================================
-
-// ConfigFileError names the file a parse error came from, which nested configFile chains lose.
-type ConfigFileError struct {
-	Path  string
-	error error
-}
-
-var _ error = ConfigFileError{}
-
-func NewConfigFileError(path string, err error) ConfigFileError {
+func NewUsageError(err error) UsageError {
 	if err == nil {
 		err = errNoError
 	}
-	return ConfigFileError{path, err}
+	return UsageError{err}
 }
 
-func (e ConfigFileError) Error() string {
-	return e.error.Error()
+func (e UsageError) Error() string {
+	return e.Err.Error()
 }
 
-func (e ConfigFileError) Unwrap() error {
-	return e.error
-}
-
-type ConfigFileReadError struct {
-	error error
-}
-
-var _ error = ConfigFileReadError{}
-
-func NewConfigFileReadError(err error) ConfigFileReadError {
-	if err == nil {
-		err = errNoError
-	}
-	return ConfigFileReadError{err}
-}
-
-func (e ConfigFileReadError) Error() string {
-	return "Config file read error: " + e.error.Error()
-}
-
-func (e ConfigFileReadError) Unwrap() error {
-	return e.error
-}
-
-// ======================================== Config Print ========================================
-
-type ConfigPrintError struct {
-	error error
-}
-
-var _ error = ConfigPrintError{}
-
-func NewConfigPrintError(err error) ConfigPrintError {
-	if err == nil {
-		err = errNoError
-	}
-	return ConfigPrintError{err}
-}
-
-func (e ConfigPrintError) Error() string {
-	return "Config print error: " + e.error.Error()
-}
-
-func (e ConfigPrintError) Unwrap() error {
-	return e.error
+func (e UsageError) Unwrap() error {
+	return e.Err
 }
 
 // ======================================== Proxy ========================================
@@ -421,25 +204,6 @@ func (e ProxyUnsupportedSchemeError) Error() string {
 	return "unsupported proxy scheme: " + e.Scheme
 }
 
-type ProxyParseError struct {
-	Err error
-}
-
-func NewProxyParseError(err error) ProxyParseError {
-	if err == nil {
-		err = errNoError
-	}
-	return ProxyParseError{err}
-}
-
-func (e ProxyParseError) Error() string {
-	return "failed to parse proxy URL: " + e.Err.Error()
-}
-
-func (e ProxyParseError) Unwrap() error {
-	return e.Err
-}
-
 type ProxyConnectError struct {
 	Status string
 }
@@ -451,7 +215,7 @@ func NewProxyConnectError(status string) ProxyConnectError {
 }
 
 func (e ProxyConnectError) Error() string {
-	return "proxy CONNECT failed: " + e.Status
+	return "proxy CONNECT: " + e.Status
 }
 
 type ProxyResolveError struct {
@@ -587,28 +351,6 @@ func (e ScriptJSONError) Error() string {
 }
 
 func (e ScriptJSONError) Unwrap() error {
-	return e.Err
-}
-
-type ScriptLoadError struct {
-	Source string
-	Err    error
-}
-
-var _ error = ScriptLoadError{}
-
-func NewScriptLoadError(source string, err error) ScriptLoadError {
-	if err == nil {
-		err = errNoError
-	}
-	return ScriptLoadError{source, err}
-}
-
-func (e ScriptLoadError) Error() string {
-	return fmt.Sprintf("failed to load script from %q: %v", e.Source, e.Err)
-}
-
-func (e ScriptLoadError) Unwrap() error {
 	return e.Err
 }
 

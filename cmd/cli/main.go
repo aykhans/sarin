@@ -2,26 +2,39 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
 
-	"charm.land/lipgloss/v2"
 	"go.aykhans.me/sarin/internal/config"
 	"go.aykhans.me/sarin/internal/sarin"
 	"go.aykhans.me/sarin/internal/types"
-	utilsErr "go.aykhans.me/utils/errors"
+	"go.aykhans.me/sarin/internal/version"
 )
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	stopCtrl := sarin.NewStopController(cancel)
 	go stopCtrl.ListenSignals()
 
-	combinedConfig := config.ReadAllConfigs(ctx)
-	if ctx.Err() != nil {
-		return
+	combinedConfig, err := config.ReadAllConfigs(ctx)
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		return exitStatus(config.PrintHelp(os.Stdout))
+	case errors.Is(err, config.ErrVersion):
+		return exitStatus(config.PrintVersion(os.Stdout))
+	case ctx.Err() != nil:
+		return stopCtrl.SignalExitStatus()
+	case err != nil:
+		return exitStatus(err)
 	}
 
 	combinedConfig.SetDefaults()
@@ -29,35 +42,16 @@ func main() {
 	if *combinedConfig.ShowConfig {
 		// Printing has nothing to clean up, so a signal may kill it even mid-write to a stuck terminal.
 		signal.Reset(syscall.SIGINT, syscall.SIGTERM)
-		_ = utilsErr.MustHandle(combinedConfig.Print(),
-			utilsErr.OnType(func(err types.ConfigPrintError) error {
-				fmt.Fprint(os.Stderr, lipgloss.Sprintln(config.StyleRed.Render("[CONFIG] ")+err.Error()))
-				os.Exit(1)
-				return nil
-			}),
-		)
-		return
+		return exitStatus(combinedConfig.Print())
 	}
 
-	_ = utilsErr.MustHandle(combinedConfig.Validate(ctx),
-		utilsErr.OnType(func(err types.FieldValidationErrors) error {
-			for _, fieldErr := range err.Errors {
-				if fieldErr.Value == "" {
-					fmt.Fprint(os.Stderr, lipgloss.Sprintln(
-						config.StyleYellow.Render(fmt.Sprintf("[VALIDATION] Field '%s': ", fieldErr.Field))+fieldErr.Err.Error(),
-					))
-				} else {
-					fmt.Fprint(os.Stderr, lipgloss.Sprintln(
-						config.StyleYellow.Render(fmt.Sprintf("[VALIDATION] Field '%s' (%s): ", fieldErr.Field, fieldErr.Value))+fieldErr.Err.Error(),
-					))
-				}
-			}
-			os.Exit(1)
-			return nil
-		}),
-	)
+	err = combinedConfig.Validate(ctx)
+	// A stop aborts script fetches, so the errors they left are not reported.
 	if ctx.Err() != nil {
-		return
+		return stopCtrl.SignalExitStatus()
+	}
+	if err != nil {
+		return exitStatus(err)
 	}
 
 	srn, err := sarin.NewSarin(
@@ -72,36 +66,65 @@ func main() {
 		combinedConfig.Lua, combinedConfig.Js,
 	)
 	if ctx.Err() != nil {
-		return
+		return stopCtrl.SignalExitStatus()
 	}
-	_ = utilsErr.MustHandle(err,
-		utilsErr.OnType(func(err types.ProxyDialError) error {
-			fmt.Fprint(os.Stderr, lipgloss.Sprintln(config.StyleRed.Render("[PROXY] ")+err.Error()))
-			os.Exit(1)
-			return nil
-		}),
-		utilsErr.OnSentinel(types.ErrScriptEmpty, func(err error) error {
-			fmt.Fprint(os.Stderr, lipgloss.Sprintln(config.StyleRed.Render("[SCRIPT] ")+err.Error()))
-			os.Exit(1)
-			return nil
-		}),
-		utilsErr.OnType(func(err types.ScriptLoadError) error {
-			fmt.Fprint(os.Stderr, lipgloss.Sprintln(config.StyleRed.Render("[SCRIPT] ")+err.Error()))
-			os.Exit(1)
-			return nil
-		}),
-	)
+	if err != nil {
+		return exitStatus(err)
+	}
 
-	srn.Start(stopCtrl)
+	// A stop during the run still prints the results, so it ends with status 0.
+	if err := srn.Start(stopCtrl); err != nil {
+		return exitStatus(err)
+	}
 
 	switch *combinedConfig.Output {
 	case config.ConfigOutputTypeNone:
-		return
+		return 0
 	case config.ConfigOutputTypeJSON:
-		srn.GetResponses().PrintJSON()
+		return exitStatus(srn.GetResponses().PrintJSON())
 	case config.ConfigOutputTypeYAML:
-		srn.GetResponses().PrintYAML()
+		return exitStatus(srn.GetResponses().PrintYAML())
 	default:
-		srn.GetResponses().PrintTable()
+		return exitStatus(srn.GetResponses().PrintTable())
 	}
+}
+
+// exitStatus reports err on stderr and returns the status to exit with, 0 for a nil err.
+func exitStatus(err error) int {
+	if err == nil {
+		return 0
+	}
+
+	for _, diagnostic := range diagnostics(err) {
+		printDiagnostic(diagnostic)
+	}
+
+	if _, ok := errors.AsType[types.UsageError](err); ok {
+		fmt.Fprintf(os.Stderr, "Try '%s -h' for more information.\n", version.ProgramName)
+		return 2
+	}
+	return 1
+}
+
+// diagnostics splits errors.Join trees, so each error gets a line of its own.
+func diagnostics(err error) []error {
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return []error{err}
+	}
+
+	var leaves []error
+	for _, inner := range joined.Unwrap() {
+		leaves = append(leaves, diagnostics(inner)...)
+	}
+	return leaves
+}
+
+// printDiagnostic writes one line in the GNU form, "sarin: message" or "sarin:file:line: message".
+func printDiagnostic(err error) {
+	if fileErr, ok := errors.AsType[types.FileError](err); ok && fileErr.Line > 0 {
+		fmt.Fprintf(os.Stderr, "%s:%s:%d: %v\n", version.ProgramName, fileErr.Path, fileErr.Line, fileErr.Err)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "%s: %v\n", version.ProgramName, err)
 }
