@@ -503,17 +503,21 @@ func (config Config) Validate(ctx context.Context) error {
 	scriptCtx, scriptCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer scriptCancel()
 
-	// A script is not quoted, since an inline one can span many lines and a file or URL error names its source.
+	// A @file or @url reference is quoted, an inline script is not, since it can span many lines.
 	validateScripts := func(field string, sources []string, engineType script.EngineType) {
 		for i, scriptSrc := range sources {
 			name := fmt.Sprintf("%s[%d]", field, i)
+			value := ""
+			if strings.HasPrefix(scriptSrc, "@") && !strings.HasPrefix(scriptSrc, "@@") {
+				value = scriptSrc
+			}
 			if err := validateScriptSource(scriptSrc); err != nil {
-				addFieldError(name, "", err)
+				addFieldError(name, value, err)
 				continue
 			}
 			// Validate script syntax, ignoring fetches aborted by a stop
 			if err := script.ValidateScript(scriptCtx, scriptSrc, engineType); err != nil && !errors.Is(err, context.Canceled) {
-				addFieldError(name, "", err)
+				addFieldError(name, value, err)
 			}
 		}
 	}
