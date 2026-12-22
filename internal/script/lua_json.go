@@ -3,6 +3,7 @@ package script
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 
@@ -21,14 +22,14 @@ func registerLuaJSON(state *lua.LState) {
 func luaJSONEncode(state *lua.LState) int {
 	value, err := luaToGo(state.CheckAny(1), make(map[*lua.LTable]bool))
 	if err != nil {
-		state.RaiseError("%s", types.NewScriptJSONError("encode", err).Error())
+		state.RaiseError("json.encode: %v", err)
 	}
 
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(value); err != nil {
-		state.RaiseError("%s", types.NewScriptJSONError("encode", err).Error())
+		state.RaiseError("json.encode: %v", err)
 	}
 
 	state.Push(lua.LString(strings.TrimSuffix(buf.String(), "\n")))
@@ -38,7 +39,7 @@ func luaJSONEncode(state *lua.LState) int {
 func luaJSONDecode(state *lua.LState) int {
 	var value any
 	if err := json.Unmarshal([]byte(state.CheckString(1)), &value); err != nil {
-		state.RaiseError("%s", types.NewScriptJSONError("decode", err).Error())
+		state.RaiseError("json.decode: %v", err)
 	}
 
 	state.Push(goToLua(state, value))
@@ -53,7 +54,6 @@ const luaJSONMaxDepth = 10000
 // It can return the following errors:
 //   - types.ErrScriptJSONCycle
 //   - types.ErrScriptJSONDepth
-//   - types.ScriptTypeError
 func luaToGo(value lua.LValue, visiting map[*lua.LTable]bool) (any, error) {
 	switch v := value.(type) {
 	case *lua.LNilType:
@@ -98,7 +98,7 @@ func luaToGo(value lua.LValue, visiting map[*lua.LTable]bool) (any, error) {
 			switch key.(type) {
 			case lua.LString, lua.LNumber:
 			default:
-				err = types.NewScriptTypeError("string or number object key", key.Type().String())
+				err = fmt.Errorf("expected string or number object key, got %s", key.Type().String())
 				return
 			}
 			object[key.String()], err = luaToGo(item, visiting)
@@ -108,7 +108,7 @@ func luaToGo(value lua.LValue, visiting map[*lua.LTable]bool) (any, error) {
 		}
 		return object, nil
 	default:
-		return nil, types.NewScriptTypeError("nil, boolean, number, string or table", value.Type().String())
+		return nil, fmt.Errorf("expected nil, boolean, number, string or table, got %s", value.Type().String())
 	}
 }
 

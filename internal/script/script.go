@@ -2,9 +2,11 @@ package script
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -63,8 +65,7 @@ type Source struct {
 // It can return the following errors:
 //   - types.ErrScriptEmpty
 //   - *fs.PathError
-//   - types.HTTPFetchError
-//   - types.HTTPStatusError
+//   - *url.Error
 func LoadSource(ctx context.Context, source string, engineType EngineType) (*Source, error) {
 	if source == "" {
 		return nil, types.ErrScriptEmpty
@@ -121,8 +122,6 @@ func LoadSources(ctx context.Context, sources []string, engineType EngineType) (
 //   - types.ErrScriptEmpty
 //   - types.ErrScriptTransformMissing
 //   - the errors of LoadSource
-//   - types.ScriptExecutionError
-//   - types.ScriptUnknownEngineError
 func ValidateScript(ctx context.Context, source string, engineType EngineType) error {
 	// Load the script source
 	src, err := LoadSource(ctx, source, engineType)
@@ -138,7 +137,7 @@ func ValidateScript(ctx context.Context, source string, engineType EngineType) e
 	case EngineTypeJavaScript:
 		engine, err = NewJsEngine(src.Content)
 	default:
-		return types.NewScriptUnknownEngineError(string(engineType))
+		return fmt.Errorf("unknown engine type: %s", string(engineType))
 	}
 
 	if err != nil {
@@ -152,38 +151,37 @@ func ValidateScript(ctx context.Context, source string, engineType EngineType) e
 
 // fetchURL downloads content from an HTTP/HTTPS URL.
 // It can return the following errors:
-//   - types.HTTPFetchError
-//   - types.HTTPStatusError
-func fetchURL(ctx context.Context, url string) (string, error) {
+//   - *url.Error
+func fetchURL(ctx context.Context, rawURL string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", types.NewHTTPFetchError(url, err)
+		return "", err
 	}
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", types.NewHTTPFetchError(url, err)
+		return "", err
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
 	if resp.StatusCode != http.StatusOK {
-		return "", types.NewHTTPStatusError(url, resp.StatusCode, resp.Status)
+		return "", &url.Error{Op: "Get", URL: rawURL, Err: errors.New(resp.Status)}
 	}
 
 	// A declared size above the limit is refused before anything is read.
 	if resp.ContentLength > types.RemoteFetchLimit {
-		return "", types.NewHTTPFetchError(url, types.ErrRemoteFileTooLarge)
+		return "", &url.Error{Op: "Get", URL: rawURL, Err: types.ErrRemoteFileTooLarge}
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, types.RemoteFetchLimit+1))
 	if err != nil {
-		return "", types.NewHTTPFetchError(url, err)
+		return "", &url.Error{Op: "Get", URL: rawURL, Err: err}
 	}
 	if len(data) > types.RemoteFetchLimit {
-		return "", types.NewHTTPFetchError(url, types.ErrRemoteFileTooLarge)
+		return "", &url.Error{Op: "Get", URL: rawURL, Err: types.ErrRemoteFileTooLarge}
 	}
 
 	return string(data), nil

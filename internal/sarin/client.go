@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -105,8 +106,6 @@ func (d *preferIPv4Dialer) dialFunc(isTLS bool) fasthttp.DialFuncWithTimeout {
 
 // NewHostClients creates a list of fasthttp.HostClient instances for the given proxies.
 // If no proxies are provided, a single client without a proxy is returned.
-// It can return the following errors:
-// - types.ProxyDialError
 func NewHostClients(
 	ctx context.Context,
 	timeout time.Duration,
@@ -128,7 +127,7 @@ func NewHostClients(
 		for _, proxy := range proxies {
 			dialFunc, err := NewProxyDialFunc(ctx, &proxy, timeout)
 			if err != nil {
-				return nil, types.NewProxyDialError(proxy.String(), err)
+				return nil, fmt.Errorf("proxy %q: %w", proxy.String(), err)
 			}
 
 			clients = append(clients, &fasthttp.HostClient{
@@ -180,7 +179,6 @@ func NewHostClients(
 
 // NewProxyDialFunc creates a dial function for the given proxy URL with a fixed timeout.
 // It can return the following errors:
-//   - types.ProxyUnsupportedSchemeError
 //   - types.ErrProxyNoContextDialer
 func NewProxyDialFunc(ctx context.Context, proxyURL *url.URL, timeout time.Duration) (fasthttp.DialFunc, error) {
 	dial, err := NewProxyDialFuncWithTimeout(ctx, proxyURL)
@@ -195,7 +193,6 @@ func NewProxyDialFunc(ctx context.Context, proxyURL *url.URL, timeout time.Durat
 
 // NewProxyDialFuncWithTimeout creates a dial function for the given proxy URL that takes the timeout per call.
 // It can return the following errors:
-//   - types.ProxyUnsupportedSchemeError
 //   - types.ErrProxyNoContextDialer
 func NewProxyDialFuncWithTimeout(ctx context.Context, proxyURL *url.URL) (fasthttp.DialFuncWithTimeout, error) {
 	switch proxyURL.Scheme {
@@ -208,14 +205,13 @@ func NewProxyDialFuncWithTimeout(ctx context.Context, proxyURL *url.URL) (fastht
 	case "https":
 		return fasthttpConnectDialer(proxyURL, true), nil
 	default:
-		return nil, types.NewProxyUnsupportedSchemeError(proxyURL.Scheme)
+		return nil, fmt.Errorf("unsupported proxy scheme: %s", proxyURL.Scheme)
 	}
 }
 
 // fasthttpSocksDialer creates a SOCKS5 dial function that takes the timeout per call.
 // It can return the following errors:
 //   - types.ErrProxyNoContextDialer
-//   - types.ProxyDialError
 func fasthttpSocksDialer(ctx context.Context, proxyURL *url.URL, resolveLocally bool) (fasthttp.DialFuncWithTimeout, error) {
 	netDialer := &net.Dialer{}
 
@@ -253,7 +249,7 @@ func fasthttpSocksDialer(ctx context.Context, proxyURL *url.URL, resolveLocally 
 			var err error
 			addrs, err = resolveIPv4First(ctx, addr, timeout)
 			if err != nil {
-				return nil, types.NewProxyDialError(proxyStr, err)
+				return nil, fmt.Errorf("proxy %q: %w", proxyStr, err)
 			}
 		}
 
@@ -262,7 +258,7 @@ func fasthttpSocksDialer(ctx context.Context, proxyURL *url.URL, resolveLocally 
 		for _, candidate := range addrs {
 			remaining := time.Until(deadline)
 			if remaining <= 0 {
-				return nil, types.NewProxyDialError(proxyStr, context.DeadlineExceeded)
+				return nil, fmt.Errorf("proxy %q: %w", proxyStr, context.DeadlineExceeded)
 			}
 
 			dialCtx, dialCancel := context.WithTimeout(ctx, remaining)
@@ -273,13 +269,11 @@ func fasthttpSocksDialer(ctx context.Context, proxyURL *url.URL, resolveLocally 
 			}
 			lastErr = err
 		}
-		return nil, types.NewProxyDialError(proxyStr, lastErr)
+		return nil, fmt.Errorf("proxy %q: %w", proxyStr, lastErr)
 	}, nil
 }
 
 // resolveIPv4First resolves the host of addr into candidate addresses, IPv4 ones first.
-// It can return the following errors:
-//   - types.ProxyResolveError
 func resolveIPv4First(ctx context.Context, addr string, timeout time.Duration) ([]string, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -293,7 +287,7 @@ func resolveIPv4First(ctx context.Context, addr string, timeout time.Duration) (
 		return nil, err
 	}
 	if len(ips) == 0 {
-		return nil, types.NewProxyResolveError(host)
+		return nil, fmt.Errorf("no IP addresses found for host: %s", host)
 	}
 
 	addrs := make([]string, 0, len(ips))
@@ -312,9 +306,6 @@ func resolveIPv4First(ctx context.Context, addr string, timeout time.Duration) (
 
 // fasthttpConnectDialer creates a dial function that tunnels through an HTTP proxy with CONNECT,
 // reaching the proxy over TLS when useTLS is set.
-//
-// The returned dial function can return the following errors:
-//   - types.ProxyDialError
 func fasthttpConnectDialer(proxyURL *url.URL, useTLS bool) fasthttp.DialFuncWithTimeout {
 	defaultPort := "80"
 	if useTLS {
@@ -342,19 +333,19 @@ func fasthttpConnectDialer(proxyURL *url.URL, useTLS bool) fasthttp.DialFuncWith
 		start := time.Now()
 		conn, err := dialer.DialTimeout(proxyAddr, timeout)
 		if err != nil {
-			return nil, types.NewProxyDialError(proxyStr, err)
+			return nil, fmt.Errorf("proxy %q: %w", proxyStr, err)
 		}
 
 		remaining := timeout - time.Since(start)
 		if remaining <= 0 {
 			conn.Close() //nolint:errcheck,gosec
-			return nil, types.NewProxyDialError(proxyStr, context.DeadlineExceeded)
+			return nil, fmt.Errorf("proxy %q: %w", proxyStr, context.DeadlineExceeded)
 		}
 
 		// Set deadline for the TLS handshake and CONNECT request
 		if err := conn.SetDeadline(time.Now().Add(remaining)); err != nil {
 			conn.Close() //nolint:errcheck,gosec
-			return nil, types.NewProxyDialError(proxyStr, err)
+			return nil, fmt.Errorf("proxy %q: %w", proxyStr, err)
 		}
 
 		if useTLS {
@@ -363,7 +354,7 @@ func fasthttpConnectDialer(proxyURL *url.URL, useTLS bool) fasthttp.DialFuncWith
 			})
 			if err := tlsConn.Handshake(); err != nil {
 				tlsConn.Close() //nolint:errcheck,gosec
-				return nil, types.NewProxyDialError(proxyStr, err)
+				return nil, fmt.Errorf("proxy %q: %w", proxyStr, err)
 			}
 			conn = tlsConn
 		}
@@ -381,7 +372,7 @@ func fasthttpConnectDialer(proxyURL *url.URL, useTLS bool) fasthttp.DialFuncWith
 
 		if err := connectReq.Write(conn); err != nil {
 			conn.Close() //nolint:errcheck,gosec
-			return nil, types.NewProxyDialError(proxyStr, err)
+			return nil, fmt.Errorf("proxy %q: %w", proxyStr, err)
 		}
 
 		// Read response using buffered reader, but return wrapped connection
@@ -390,19 +381,19 @@ func fasthttpConnectDialer(proxyURL *url.URL, useTLS bool) fasthttp.DialFuncWith
 		resp, err := http.ReadResponse(bufReader, connectReq)
 		if err != nil {
 			conn.Close() //nolint:errcheck,gosec
-			return nil, types.NewProxyDialError(proxyStr, err)
+			return nil, fmt.Errorf("proxy %q: %w", proxyStr, err)
 		}
 		resp.Body.Close() //nolint:errcheck,gosec
 
 		if resp.StatusCode != http.StatusOK {
 			conn.Close() //nolint:errcheck,gosec
-			return nil, types.NewProxyDialError(proxyStr, types.NewProxyConnectError(resp.Status))
+			return nil, fmt.Errorf("proxy %q: proxy CONNECT: %s", proxyStr, resp.Status)
 		}
 
 		// Clear deadline for the tunneled connection
 		if err := conn.SetDeadline(time.Time{}); err != nil {
 			conn.Close() //nolint:errcheck,gosec
-			return nil, types.NewProxyDialError(proxyStr, err)
+			return nil, fmt.Errorf("proxy %q: %w", proxyStr, err)
 		}
 
 		// Return wrapped connection that uses the buffered reader

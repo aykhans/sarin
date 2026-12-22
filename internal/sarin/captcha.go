@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -31,10 +32,6 @@ var captchaHTTPClient = &http.Client{Timeout: 5 * time.Second}
 // It can return the following errors:
 //   - types.ErrCaptchaKeyEmpty
 //   - types.CaptchaRequestError
-//   - types.CaptchaDecodeError
-//   - types.CaptchaAPIError
-//   - types.CaptchaPollTimeoutError
-//   - types.CaptchaSolutionKeyError
 func solveCaptcha(baseURL, apiKey string, task map[string]any, solutionKey string, taskIDIsString bool) (string, error) {
 	if apiKey == "" {
 		return "", types.ErrCaptchaKeyEmpty
@@ -53,8 +50,6 @@ func solveCaptcha(baseURL, apiKey string, task map[string]any, solutionKey strin
 //
 // It can return the following errors:
 //   - types.CaptchaRequestError
-//   - types.CaptchaDecodeError
-//   - types.CaptchaAPIError
 func captchaCreateTask(baseURL, apiKey string, task map[string]any) (string, error) {
 	body := map[string]any{
 		"clientKey": apiKey,
@@ -63,7 +58,7 @@ func captchaCreateTask(baseURL, apiKey string, task map[string]any) (string, err
 
 	data, err := json.Marshal(body)
 	if err != nil {
-		return "", types.NewCaptchaDecodeError("createTask", err)
+		return "", fmt.Errorf("captcha createTask decode failed: %w", err)
 	}
 
 	resp, err := captchaHTTPClient.Post(
@@ -83,30 +78,24 @@ func captchaCreateTask(baseURL, apiKey string, task map[string]any) (string, err
 		TaskID           json.RawMessage `json:"taskId"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", types.NewCaptchaDecodeError("createTask", err)
+		return "", fmt.Errorf("captcha createTask decode failed: %w", err)
 	}
 
 	if result.ErrorID != 0 {
-		return "", types.NewCaptchaAPIError("createTask", result.ErrorCode, result.ErrorDescription)
+		return "", fmt.Errorf("captcha createTask error: %s (%s)", result.ErrorCode, result.ErrorDescription)
 	}
 
 	// taskId may be a JSON number (2captcha, anti-captcha) or a quoted string (capsolver UUIDs).
 	// Strip surrounding quotes if present so we always work with the underlying value.
 	taskID := strings.Trim(string(result.TaskID), `"`)
 	if taskID == "" {
-		return "", types.NewCaptchaAPIError("createTask", "EMPTY_TASK_ID", "service returned a successful response with no taskId")
+		return "", errors.New("captcha createTask error: EMPTY_TASK_ID (service returned a successful response with no taskId)")
 	}
 	return taskID, nil
 }
 
 // captchaPollResult polls the getTaskResult endpoint at captchaPollInterval until the task
 // is solved, an error is returned by the service, or the overall captchaPollTimeout is hit.
-//
-// It can return the following errors:
-//   - types.CaptchaPollTimeoutError
-//   - types.CaptchaDecodeError
-//   - types.CaptchaAPIError
-//   - types.CaptchaSolutionKeyError
 func captchaPollResult(baseURL, apiKey, taskID, solutionKey string, taskIDIsString bool) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), captchaPollTimeout)
 	defer cancel()
@@ -117,7 +106,7 @@ func captchaPollResult(baseURL, apiKey, taskID, solutionKey string, taskIDIsStri
 	for {
 		select {
 		case <-ctx.Done():
-			return "", types.NewCaptchaPollTimeoutError(taskID)
+			return "", fmt.Errorf("captcha solving timed out (taskId: %s)", taskID)
 		case <-ticker.C:
 			token, err := captchaGetTaskResult(baseURL, apiKey, taskID, solutionKey, taskIDIsString)
 			if errors.Is(err, types.ErrCaptchaProcessing) {
@@ -142,9 +131,6 @@ func captchaPollResult(baseURL, apiKey, taskID, solutionKey string, taskIDIsStri
 // It can return the following errors:
 //   - types.ErrCaptchaProcessing
 //   - types.CaptchaRequestError
-//   - types.CaptchaDecodeError
-//   - types.CaptchaAPIError
-//   - types.CaptchaSolutionKeyError
 func captchaGetTaskResult(baseURL, apiKey, taskID, solutionKey string, taskIDIsString bool) (string, error) {
 	var bodyMap map[string]any
 	if taskIDIsString {
@@ -155,7 +141,7 @@ func captchaGetTaskResult(baseURL, apiKey, taskID, solutionKey string, taskIDIsS
 
 	data, err := json.Marshal(bodyMap)
 	if err != nil {
-		return "", types.NewCaptchaDecodeError("getTaskResult", err)
+		return "", fmt.Errorf("captcha getTaskResult decode failed: %w", err)
 	}
 
 	resp, err := captchaHTTPClient.Post(
@@ -176,11 +162,11 @@ func captchaGetTaskResult(baseURL, apiKey, taskID, solutionKey string, taskIDIsS
 		Solution         map[string]any `json:"solution"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", types.NewCaptchaDecodeError("getTaskResult", err)
+		return "", fmt.Errorf("captcha getTaskResult decode failed: %w", err)
 	}
 
 	if result.ErrorID != 0 {
-		return "", types.NewCaptchaAPIError("getTaskResult", result.ErrorCode, result.ErrorDescription)
+		return "", fmt.Errorf("captcha getTaskResult error: %s (%s)", result.ErrorCode, result.ErrorDescription)
 	}
 
 	if result.Status == "processing" || result.Status == "idle" {
@@ -189,11 +175,11 @@ func captchaGetTaskResult(baseURL, apiKey, taskID, solutionKey string, taskIDIsS
 
 	token, ok := result.Solution[solutionKey]
 	if !ok {
-		return "", types.NewCaptchaSolutionKeyError(solutionKey)
+		return "", fmt.Errorf("captcha solution missing expected key %q", solutionKey)
 	}
 	tokenStr, ok := token.(string)
 	if !ok {
-		return "", types.NewCaptchaSolutionKeyError(solutionKey)
+		return "", fmt.Errorf("captcha solution missing expected key %q", solutionKey)
 	}
 
 	return tokenStr, nil
@@ -208,10 +194,6 @@ const twoCaptchaBaseURL = "https://api.2captcha.com"
 // It can return the following errors:
 //   - types.ErrCaptchaKeyEmpty
 //   - types.CaptchaRequestError
-//   - types.CaptchaDecodeError
-//   - types.CaptchaAPIError
-//   - types.CaptchaPollTimeoutError
-//   - types.CaptchaSolutionKeyError
 func twoCaptchaSolveRecaptchaV2(apiKey, websiteURL, websiteKey string) (string, error) {
 	return solveCaptcha(twoCaptchaBaseURL, apiKey, map[string]any{
 		"type":       "RecaptchaV2TaskProxyless",
@@ -226,10 +208,6 @@ func twoCaptchaSolveRecaptchaV2(apiKey, websiteURL, websiteKey string) (string, 
 // It can return the following errors:
 //   - types.ErrCaptchaKeyEmpty
 //   - types.CaptchaRequestError
-//   - types.CaptchaDecodeError
-//   - types.CaptchaAPIError
-//   - types.CaptchaPollTimeoutError
-//   - types.CaptchaSolutionKeyError
 func twoCaptchaSolveRecaptchaV3(apiKey, websiteURL, websiteKey, pageAction string) (string, error) {
 	task := map[string]any{
 		"type":       "RecaptchaV3TaskProxyless",
@@ -248,10 +226,6 @@ func twoCaptchaSolveRecaptchaV3(apiKey, websiteURL, websiteKey, pageAction strin
 // It can return the following errors:
 //   - types.ErrCaptchaKeyEmpty
 //   - types.CaptchaRequestError
-//   - types.CaptchaDecodeError
-//   - types.CaptchaAPIError
-//   - types.CaptchaPollTimeoutError
-//   - types.CaptchaSolutionKeyError
 func twoCaptchaSolveTurnstile(apiKey, websiteURL, websiteKey, cData string) (string, error) {
 	task := map[string]any{
 		"type":       "TurnstileTaskProxyless",
@@ -273,10 +247,6 @@ const antiCaptchaBaseURL = "https://api.anti-captcha.com"
 // It can return the following errors:
 //   - types.ErrCaptchaKeyEmpty
 //   - types.CaptchaRequestError
-//   - types.CaptchaDecodeError
-//   - types.CaptchaAPIError
-//   - types.CaptchaPollTimeoutError
-//   - types.CaptchaSolutionKeyError
 func antiCaptchaSolveRecaptchaV2(apiKey, websiteURL, websiteKey string) (string, error) {
 	return solveCaptcha(antiCaptchaBaseURL, apiKey, map[string]any{
 		"type":       "RecaptchaV2TaskProxyless",
@@ -292,10 +262,6 @@ func antiCaptchaSolveRecaptchaV2(apiKey, websiteURL, websiteKey string) (string,
 // It can return the following errors:
 //   - types.ErrCaptchaKeyEmpty
 //   - types.CaptchaRequestError
-//   - types.CaptchaDecodeError
-//   - types.CaptchaAPIError
-//   - types.CaptchaPollTimeoutError
-//   - types.CaptchaSolutionKeyError
 func antiCaptchaSolveRecaptchaV3(apiKey, websiteURL, websiteKey, pageAction string) (string, error) {
 	task := map[string]any{
 		"type":       "RecaptchaV3TaskProxyless",
@@ -315,10 +281,6 @@ func antiCaptchaSolveRecaptchaV3(apiKey, websiteURL, websiteKey, pageAction stri
 // It can return the following errors:
 //   - types.ErrCaptchaKeyEmpty
 //   - types.CaptchaRequestError
-//   - types.CaptchaDecodeError
-//   - types.CaptchaAPIError
-//   - types.CaptchaPollTimeoutError
-//   - types.CaptchaSolutionKeyError
 func antiCaptchaSolveHCaptcha(apiKey, websiteURL, websiteKey string) (string, error) {
 	return solveCaptcha(antiCaptchaBaseURL, apiKey, map[string]any{
 		"type":       "HCaptchaTaskProxyless",
@@ -333,10 +295,6 @@ func antiCaptchaSolveHCaptcha(apiKey, websiteURL, websiteKey string) (string, er
 // It can return the following errors:
 //   - types.ErrCaptchaKeyEmpty
 //   - types.CaptchaRequestError
-//   - types.CaptchaDecodeError
-//   - types.CaptchaAPIError
-//   - types.CaptchaPollTimeoutError
-//   - types.CaptchaSolutionKeyError
 func antiCaptchaSolveTurnstile(apiKey, websiteURL, websiteKey, cData string) (string, error) {
 	task := map[string]any{
 		"type":       "TurnstileTaskProxyless",
@@ -358,10 +316,6 @@ const capSolverBaseURL = "https://api.capsolver.com"
 // It can return the following errors:
 //   - types.ErrCaptchaKeyEmpty
 //   - types.CaptchaRequestError
-//   - types.CaptchaDecodeError
-//   - types.CaptchaAPIError
-//   - types.CaptchaPollTimeoutError
-//   - types.CaptchaSolutionKeyError
 func capSolverSolveRecaptchaV2(apiKey, websiteURL, websiteKey string) (string, error) {
 	return solveCaptcha(capSolverBaseURL, apiKey, map[string]any{
 		"type":       "ReCaptchaV2TaskProxyLess",
@@ -376,10 +330,6 @@ func capSolverSolveRecaptchaV2(apiKey, websiteURL, websiteKey string) (string, e
 // It can return the following errors:
 //   - types.ErrCaptchaKeyEmpty
 //   - types.CaptchaRequestError
-//   - types.CaptchaDecodeError
-//   - types.CaptchaAPIError
-//   - types.CaptchaPollTimeoutError
-//   - types.CaptchaSolutionKeyError
 func capSolverSolveRecaptchaV3(apiKey, websiteURL, websiteKey, pageAction string) (string, error) {
 	task := map[string]any{
 		"type":       "ReCaptchaV3TaskProxyLess",
@@ -398,10 +348,6 @@ func capSolverSolveRecaptchaV3(apiKey, websiteURL, websiteKey, pageAction string
 // It can return the following errors:
 //   - types.ErrCaptchaKeyEmpty
 //   - types.CaptchaRequestError
-//   - types.CaptchaDecodeError
-//   - types.CaptchaAPIError
-//   - types.CaptchaPollTimeoutError
-//   - types.CaptchaSolutionKeyError
 func capSolverSolveTurnstile(apiKey, websiteURL, websiteKey, cData string) (string, error) {
 	task := map[string]any{
 		"type":       "AntiTurnstileTaskProxyLess",

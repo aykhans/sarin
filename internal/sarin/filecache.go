@@ -1,8 +1,10 @@
 package sarin
 
 import (
+	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -34,8 +36,7 @@ func NewFileCache(requestTimeout time.Duration) *FileCache {
 // The source can be a local file path or an HTTP/HTTPS URL.
 // It can return the following errors:
 //   - *fs.PathError
-//   - types.HTTPFetchError
-//   - types.HTTPStatusError
+//   - *url.Error
 func (fc *FileCache) GetOrLoad(source string) (*CachedFile, error) {
 	if val, ok := fc.cache.Load(source); ok {
 		return val.(*CachedFile), nil
@@ -76,38 +77,37 @@ func (fc *FileCache) readLocalFile(filePath string) ([]byte, string, error) {
 
 // fetchURL downloads file contents from an HTTP/HTTPS URL.
 // It can return the following errors:
-//   - types.HTTPFetchError
-//   - types.HTTPStatusError
-func (fc *FileCache) fetchURL(url string) ([]byte, string, error) {
+//   - *url.Error
+func (fc *FileCache) fetchURL(rawURL string) ([]byte, string, error) {
 	client := &http.Client{
 		Timeout: fc.requestTimeout,
 	}
 
-	resp, err := client.Get(url)
+	resp, err := client.Get(rawURL)
 	if err != nil {
-		return nil, "", types.NewHTTPFetchError(url, err)
+		return nil, "", err
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", types.NewHTTPStatusError(url, resp.StatusCode, resp.Status)
+		return nil, "", &url.Error{Op: "Get", URL: rawURL, Err: errors.New(resp.Status)}
 	}
 
 	// A declared size above the limit is refused before anything is read.
 	if resp.ContentLength > types.RemoteFetchLimit {
-		return nil, "", types.NewHTTPFetchError(url, types.ErrRemoteFileTooLarge)
+		return nil, "", &url.Error{Op: "Get", URL: rawURL, Err: types.ErrRemoteFileTooLarge}
 	}
 
 	content, err := io.ReadAll(io.LimitReader(resp.Body, types.RemoteFetchLimit+1))
 	if err != nil {
-		return nil, "", types.NewHTTPFetchError(url, err)
+		return nil, "", &url.Error{Op: "Get", URL: rawURL, Err: err}
 	}
 	if len(content) > types.RemoteFetchLimit {
-		return nil, "", types.NewHTTPFetchError(url, types.ErrRemoteFileTooLarge)
+		return nil, "", &url.Error{Op: "Get", URL: rawURL, Err: types.ErrRemoteFileTooLarge}
 	}
 
 	// Extract filename from URL path
-	filename := path.Base(url)
+	filename := path.Base(rawURL)
 	if filename == "" || filename == "/" || filename == "." {
 		filename = "downloaded_file"
 	}

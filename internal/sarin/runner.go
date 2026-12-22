@@ -210,7 +210,6 @@ type sarin struct {
 
 // NewSarin creates a new sarin instance for load testing.
 // It can return the following errors:
-//   - types.ProxyDialError
 //   - types.ErrScriptEmpty
 //   - types.ScriptLoadError
 func NewSarin(

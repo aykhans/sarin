@@ -32,8 +32,7 @@ func NewConfigFileParser(configFile types.ConfigFile) *ConfigFileParser {
 // A read error names the file itself, as os and net/http errors do.
 // It can return the following errors:
 // - *fs.PathError
-// - types.HTTPFetchError
-// - types.HTTPStatusError
+// - *url.Error
 // - types.FileError values joined with errors.Join, for problems in the content
 func (parser ConfigFileParser) Parse() (*Config, error) {
 	return parser.ParseContext(context.Background())
@@ -61,8 +60,7 @@ func (parser ConfigFileParser) ParseContext(parent context.Context) (*Config, er
 // fetchFile retrieves file contents from a local path or HTTP/HTTPS URL.
 // It can return the following errors:
 //   - *fs.PathError
-//   - types.HTTPFetchError
-//   - types.HTTPStatusError
+//   - *url.Error
 func fetchFile(ctx context.Context, src string) ([]byte, error) {
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
 		return fetchHTTP(ctx, src)
@@ -72,35 +70,34 @@ func fetchFile(ctx context.Context, src string) ([]byte, error) {
 
 // fetchHTTP downloads file contents from an HTTP/HTTPS URL.
 // It can return the following errors:
-//   - types.HTTPFetchError
-//   - types.HTTPStatusError
-func fetchHTTP(ctx context.Context, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+//   - *url.Error
+func fetchHTTP(ctx context.Context, rawURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, types.NewHTTPFetchError(url, err)
+		return nil, err
 	}
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, types.NewHTTPFetchError(url, err)
+		return nil, err
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, types.NewHTTPStatusError(url, resp.StatusCode, resp.Status)
+		return nil, &url.Error{Op: "Get", URL: rawURL, Err: errors.New(resp.Status)}
 	}
 
 	// A declared size above the limit is refused before anything is read.
 	if resp.ContentLength > types.RemoteFetchLimit {
-		return nil, types.NewHTTPFetchError(url, types.ErrRemoteFileTooLarge)
+		return nil, &url.Error{Op: "Get", URL: rawURL, Err: types.ErrRemoteFileTooLarge}
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, types.RemoteFetchLimit+1))
 	if err != nil {
-		return nil, types.NewHTTPFetchError(url, err)
+		return nil, &url.Error{Op: "Get", URL: rawURL, Err: err}
 	}
 	if len(data) > types.RemoteFetchLimit {
-		return nil, types.NewHTTPFetchError(url, types.ErrRemoteFileTooLarge)
+		return nil, &url.Error{Op: "Get", URL: rawURL, Err: types.ErrRemoteFileTooLarge}
 	}
 
 	return data, nil

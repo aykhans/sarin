@@ -2,6 +2,7 @@ package sarin
 
 import (
 	"bytes"
+	"fmt"
 	"maps"
 	"math/rand/v2"
 	"net/url"
@@ -355,12 +356,12 @@ func NewValuesGeneratorFunc(values []string, lazyRoot func() *template.Template)
 		for _, generator := range generators {
 			rendered, err = generator(nil)
 			if err != nil {
-				return valuesData{}, types.NewTemplateRenderError(err)
+				return valuesData{}, fmt.Errorf("template rendering: %w", err)
 			}
 
 			data, err = godotenv.Unmarshal(rendered)
 			if err != nil {
-				return valuesData{}, types.NewTemplateRenderError(err)
+				return valuesData{}, fmt.Errorf("template rendering: %w", err)
 			}
 
 			maps.Copy(result, data)
@@ -393,7 +394,7 @@ func createTemplateFunc(value string, lazyRoot func() *template.Template) (func(
 		return func(data any) (string, error) {
 			buf.Reset()
 			if err = tmpl.Execute(&buf, data); err != nil {
-				return "", types.NewTemplateRenderError(err)
+				return "", fmt.Errorf("template rendering: %w", err)
 			}
 			return buf.String(), nil
 		}, true

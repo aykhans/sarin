@@ -1,6 +1,7 @@
 package script
 
 import (
+	"fmt"
 	lua "github.com/yuin/gopher-lua"
 	"go.aykhans.me/sarin/internal/types"
 )
@@ -40,8 +41,6 @@ func (e *LuaEngine) httpCall(state *lua.LState, urlIndex int) int {
 }
 
 // parseHTTPOptions fills req from a Lua options table.
-// It can return the following errors:
-//   - types.ScriptHTTPOptionError
 func (e *LuaEngine) parseHTTPOptions(opts *lua.LTable, req *HTTPRequest) error {
 	var err error
 	opts.ForEach(func(k, v lua.LValue) {
@@ -51,7 +50,7 @@ func (e *LuaEngine) parseHTTPOptions(opts *lua.LTable, req *HTTPRequest) error {
 
 		key, ok := k.(lua.LString)
 		if !ok {
-			err = types.NewScriptHTTPOptionError(k.String(), types.ErrScriptHTTPUnknownOption)
+			err = fmt.Errorf("http option %q: %w", k.String(), types.ErrScriptHTTPUnknownOption)
 			return
 		}
 
@@ -59,14 +58,14 @@ func (e *LuaEngine) parseHTTPOptions(opts *lua.LTable, req *HTTPRequest) error {
 		case httpOptionMethod:
 			method, ok := v.(lua.LString)
 			if !ok {
-				err = types.NewScriptHTTPOptionError(name, types.NewScriptTypeError("string", v.Type().String()))
+				err = fmt.Errorf("http option %q: expected string, got %s", name, v.Type().String())
 				return
 			}
 			req.Method = string(method)
 		case httpOptionHeaders, httpOptionParams, httpOptionCookies:
 			table, ok := v.(*lua.LTable)
 			if !ok {
-				err = types.NewScriptHTTPOptionError(name, types.NewScriptTypeError("table", v.Type().String()))
+				err = fmt.Errorf("http option %q: expected table, got %s", name, v.Type().String())
 				return
 			}
 			values := e.tableToStringSliceMap(table)
@@ -81,33 +80,33 @@ func (e *LuaEngine) parseHTTPOptions(opts *lua.LTable, req *HTTPRequest) error {
 		case httpOptionBody:
 			body, ok := v.(lua.LString)
 			if !ok {
-				err = types.NewScriptHTTPOptionError(name, types.NewScriptTypeError("string", v.Type().String()))
+				err = fmt.Errorf("http option %q: expected string, got %s", name, v.Type().String())
 				return
 			}
 			req.Body = string(body)
 		case httpOptionTimeout:
 			timeout, ok := v.(lua.LString)
 			if !ok {
-				err = types.NewScriptHTTPOptionError(name, types.NewScriptTypeError("duration string", v.Type().String()))
+				err = fmt.Errorf("http option %q: expected duration string, got %s", name, v.Type().String())
 				return
 			}
 			req.Timeout, err = parseHTTPTimeout(string(timeout))
 		case httpOptionInsecure:
 			flag, ok := v.(lua.LBool)
 			if !ok {
-				err = types.NewScriptHTTPOptionError(name, types.NewScriptTypeError("boolean", v.Type().String()))
+				err = fmt.Errorf("http option %q: expected boolean, got %s", name, v.Type().String())
 				return
 			}
 			req.Insecure = bool(flag)
 		case httpOptionMaxRedirects:
 			count, ok := v.(lua.LNumber)
 			if !ok {
-				err = types.NewScriptHTTPOptionError(name, types.NewScriptTypeError("number", v.Type().String()))
+				err = fmt.Errorf("http option %q: expected number, got %s", name, v.Type().String())
 				return
 			}
 			req.MaxRedirects, err = parseHTTPMaxRedirects(float64(count))
 		default:
-			err = types.NewScriptHTTPOptionError(name, types.ErrScriptHTTPUnknownOption)
+			err = fmt.Errorf("http option %q: %w", name, types.ErrScriptHTTPUnknownOption)
 		}
 	})
 	return err

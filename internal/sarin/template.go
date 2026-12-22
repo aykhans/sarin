@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"mime/multipart"
 	"strings"
@@ -92,7 +93,7 @@ func NewDefaultTemplateFuncMap(randSource rand.Source, fileCache *FileCache) tem
 		"json_Encode": func(v any) (string, error) {
 			data, err := json.Marshal(v)
 			if err != nil {
-				return "", types.NewJSONEncodeError(err)
+				return "", fmt.Errorf("json_Encode: %w", err)
 			}
 			return string(data), nil
 		},
@@ -107,13 +108,13 @@ func NewDefaultTemplateFuncMap(randSource rand.Source, fileCache *FileCache) tem
 			for i := 0; i < len(pairs); i += 2 {
 				key, ok := pairs[i].(string)
 				if !ok {
-					return "", types.NewJSONObjectKeyError(i, pairs[i])
+					return "", fmt.Errorf("json_Object key at index %d must be a string, got %T", i, pairs[i])
 				}
 				obj[key] = pairs[i+1]
 			}
 			data, err := json.Marshal(obj)
 			if err != nil {
-				return "", types.NewJSONEncodeError(err)
+				return "", fmt.Errorf("json_Encode: %w", err)
 			}
 			return string(data), nil
 		},
