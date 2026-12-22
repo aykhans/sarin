@@ -1,6 +1,7 @@
 package sarin
 
 import (
+	"bytes"
 	"encoding/json"
 	"math/big"
 	"os"
@@ -197,9 +198,15 @@ func (data *SarinResponseData) PrintYAML() error {
 	defer data.Unlock()
 
 	output := data.prepareOutputData()
-	encoder := yaml.NewEncoder(os.Stdout)
+	// Writing to stdout directly would add go-yaml text to write errors, so encode in memory first.
+	var buf bytes.Buffer
+	encoder := yaml.NewEncoder(&buf)
 	encoder.SetIndent(2)
-	return encoder.Encode(output)
+	if err := encoder.Encode(output); err != nil {
+		return err
+	}
+	_, err := os.Stdout.Write(buf.Bytes())
+	return err
 }
 
 type responseStat struct {
