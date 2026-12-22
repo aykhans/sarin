@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/valyala/fasthttp"
-	utilsSlice "go.aykhans.me/utils/slice"
+	"go.aykhans.me/sarin/internal/helpers"
 	"golang.org/x/net/proxy"
 )
 
@@ -418,5 +418,5 @@ func newClientIndexGenerator(count int) clientIndexGenerator {
 	for i := range indexes {
 		indexes[i] = i
 	}
-	return utilsSlice.RandomCycle(nil, indexes...)
+	return helpers.RandomCycle(nil, indexes...)
 }

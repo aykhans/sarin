@@ -5,8 +5,8 @@ import (
 	"os"
 	"time"
 
+	"go.aykhans.me/sarin/internal/helpers"
 	"go.aykhans.me/sarin/internal/types"
-	utilsParse "go.aykhans.me/utils/parser"
 )
 
 var _ IParser = ConfigENVParser{}
@@ -28,7 +28,7 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	)
 
 	if showConfig := parser.getEnv("SHOW_CONFIG"); showConfig != "" {
-		showConfigParsed, err := utilsParse.ParseString[bool](showConfig)
+		showConfigParsed, err := helpers.ParseString[bool](showConfig)
 		if err != nil {
 			errs = append(
 				errs,
@@ -48,7 +48,7 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	}
 
 	if concurrency := parser.getEnv("CONCURRENCY"); concurrency != "" {
-		concurrencyParsed, err := utilsParse.ParseString[uint](concurrency)
+		concurrencyParsed, err := helpers.ParseString[uint](concurrency)
 		if err != nil {
 			errs = append(
 				errs,
@@ -64,7 +64,7 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	}
 
 	if requests := parser.getEnv("REQUESTS"); requests != "" {
-		requestsParsed, err := utilsParse.ParseString[uint64](requests)
+		requestsParsed, err := helpers.ParseString[uint64](requests)
 		if err != nil {
 			errs = append(
 				errs,
@@ -80,7 +80,7 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	}
 
 	if duration := parser.getEnv("DURATION"); duration != "" {
-		durationParsed, err := utilsParse.ParseString[time.Duration](duration)
+		durationParsed, err := helpers.ParseString[time.Duration](duration)
 		if err != nil {
 			errs = append(
 				errs,
@@ -112,7 +112,7 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	}
 
 	if dryRun := parser.getEnv("DRY_RUN"); dryRun != "" {
-		dryRunParsed, err := utilsParse.ParseString[bool](dryRun)
+		dryRunParsed, err := helpers.ParseString[bool](dryRun)
 		if err != nil {
 			errs = append(
 				errs,
@@ -178,7 +178,7 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	}
 
 	if timeout := parser.getEnv("TIMEOUT"); timeout != "" {
-		timeoutParsed, err := utilsParse.ParseString[time.Duration](timeout)
+		timeoutParsed, err := helpers.ParseString[time.Duration](timeout)
 		if err != nil {
 			errs = append(
 				errs,
@@ -210,7 +210,7 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	}
 
 	if insecure := parser.getEnv("INSECURE"); insecure != "" {
-		insecureParsed, err := utilsParse.ParseString[bool](insecure)
+		insecureParsed, err := helpers.ParseString[bool](insecure)
 		if err != nil {
 			errs = append(
 				errs,
