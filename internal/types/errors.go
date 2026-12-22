@@ -10,10 +10,7 @@ import (
 var (
 	errNoError = errors.New("no error (internal)")
 
-	ErrByteSizeInvalid = errors.New(
-		"expected a whole number of bytes or a whole number with a unit: " +
-			"B, KB, MB, GB, TB (1000 based) or KiB, MiB, GiB, TiB (1024 based), e.g. 1048576, 10MiB, 2MB",
-	)
+	ErrByteSizeInvalid = errors.New("expected a size such as 1048576, 10MiB or 2MB")
 
 	ErrRemoteFileTooLarge = errors.New("remote file exceeds " + FormatByteSize(RemoteFetchLimit))
 )
