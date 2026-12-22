@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -127,21 +129,32 @@ func (field *urlField) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// proxiesField parses each proxy while decoding, so a bad one is reported at its line.
-type proxiesField types.Proxies
+// proxiesField keeps each proxy with its line, so ParseYAML can report every bad one where it is.
+type proxiesField []proxyEntry
 
+type proxyEntry struct {
+	value string
+	line  int
+}
+
+// UnmarshalYAML accepts the same shapes as stringOrSliceField.
 func (field *proxiesField) UnmarshalYAML(node *yaml.Node) error {
-	var values stringOrSliceField
-	if err := values.UnmarshalYAML(node); err != nil {
-		return err
-	}
-
-	for _, value := range values {
-		if err := (*types.Proxies)(field).Parse(value); err != nil {
-			return fmt.Errorf("invalid proxy %q: %w", value, err)
+	switch node.Kind {
+	case yaml.ScalarNode:
+		*field = proxiesField{{node.Value, node.Line}}
+		return nil
+	case yaml.SequenceNode:
+		for _, item := range node.Content {
+			var value string
+			if err := item.Decode(&value); err != nil {
+				return err //nolint:wrapcheck
+			}
+			*field = append(*field, proxyEntry{value, item.Line})
 		}
+		return nil
+	default:
+		return fmt.Errorf("expected a string or a sequence of strings, but got %s", yamlNodeName(node))
 	}
-	return nil
 }
 
 type stringOrSliceField []string
@@ -263,9 +276,14 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
+	var fileErrors []types.FileError
 	// The decoder returns a bare io.EOF for an empty file, errors.Is would also match a wrapped one.
 	if err := decoder.Decode(parsedData); err != nil && err != io.EOF { //nolint:errorlint
-		return nil, yamlFileErrors(path, err)
+		// Type errors leave the rest of the file decoded, so the proxy checks below still run.
+		if _, ok := errors.AsType[*yaml.LoadErrors](err); !ok {
+			return nil, joinFileErrors(yamlFileErrors(path, err))
+		}
+		fileErrors = yamlFileErrors(path, err)
 	}
 
 	// Decode reads one document, so anything after the first "---" would be dropped silently.
@@ -276,10 +294,11 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 			break
 		}
 		if err != nil {
-			return nil, yamlFileErrors(path, err)
+			return nil, joinFileErrors(append(fileErrors, yamlFileErrors(path, err)...))
 		}
 		if !isEmptyDocument(&next) {
-			return nil, types.NewFileError(path, next.Line, errYAMLMultipleDocuments)
+			fileErrors = append(fileErrors, types.NewFileError(path, next.Line, errYAMLMultipleDocuments))
+			break
 		}
 	}
 
@@ -319,7 +338,14 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 	for _, kv := range parsedData.Cookies {
 		config.Cookies = append(config.Cookies, types.Cookie(kv))
 	}
-	config.Proxies = append(config.Proxies, parsedData.Proxies...)
+	for _, proxy := range parsedData.Proxies {
+		if err := config.Proxies.Parse(proxy.value); err != nil {
+			fileErrors = append(fileErrors, types.NewFileError(path, proxy.line, fmt.Errorf("invalid proxy %q: %w", proxy.value, err)))
+		}
+	}
+	if len(fileErrors) > 0 {
+		return nil, joinFileErrors(fileErrors)
+	}
 
 	config.Values = append(config.Values, parsedData.Values...)
 	config.Timeout = parsedData.Timeout
@@ -346,26 +372,37 @@ func isEmptyDocument(node *yaml.Node) bool {
 	return root.Kind == yaml.ScalarNode && root.Tag == "!!null"
 }
 
-// yamlFileErrors turns yaml decode errors into one types.FileError per problem, joined.
+// yamlFileErrors turns yaml decode errors into one types.FileError per problem.
 // Errors from building the config arrive collected, everything earlier arrives on its own.
-func yamlFileErrors(path string, err error) error {
+func yamlFileErrors(path string, err error) []types.FileError {
 	if loadErrors, ok := errors.AsType[*yaml.LoadErrors](err); ok && len(loadErrors.Errors) > 0 {
-		fileErrors := make([]error, len(loadErrors.Errors))
+		fileErrors := make([]types.FileError, len(loadErrors.Errors))
 		for i, loadError := range loadErrors.Errors {
 			fileErrors[i] = yamlFileError(path, loadError)
 		}
-		return errors.Join(fileErrors...)
+		return fileErrors
 	}
 
 	if loadError, ok := errors.AsType[*yaml.LoadError](err); ok {
-		return yamlFileError(path, loadError)
+		return []types.FileError{yamlFileError(path, loadError)}
 	}
 
-	return types.NewFileError(path, 0, err)
+	return []types.FileError{types.NewFileError(path, 0, err)}
+}
+
+// joinFileErrors joins the errors in line order, so they read top to bottom like the file.
+func joinFileErrors(fileErrors []types.FileError) error {
+	slices.SortStableFunc(fileErrors, func(a, b types.FileError) int { return cmp.Compare(a.Line, b.Line) })
+
+	errs := make([]error, len(fileErrors))
+	for i, fileError := range fileErrors {
+		errs[i] = fileError
+	}
+	return errors.Join(errs...)
 }
 
 // yamlFileError places one error at the line where reading gave up.
-func yamlFileError(path string, loadError *yaml.LoadError) error {
+func yamlFileError(path string, loadError *yaml.LoadError) types.FileError {
 	return types.NewFileError(path, loadError.Mark.Line, errors.New(yamlErrorText(loadError)))
 }
 
