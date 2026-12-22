@@ -356,7 +356,7 @@ func NewValuesGeneratorFunc(values []string, lazyRoot func() *template.Template)
 		for _, generator := range generators {
 			rendered, err = generator(nil)
 			if err != nil {
-				return valuesData{}, fmt.Errorf("template rendering: %w", err)
+				return valuesData{}, err
 			}
 
 			data, err = godotenv.Unmarshal(rendered)
