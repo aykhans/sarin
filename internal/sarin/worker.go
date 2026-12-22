@@ -1,6 +1,7 @@
 package sarin
 
 import (
+	"context"
 	"errors"
 	"net"
 	"strconv"
@@ -247,7 +248,10 @@ func (s sarin) workerNoStatsWithStatic(
 	sendRespLog respLogger,
 ) {
 	if err := requestGenerator(req); err != nil {
-		sendLog(runtimeLogLevelError, err.Error())
+		// A download our own stop cancelled is not a request error.
+		if s.jobsCtx.Err() == nil || !errors.Is(err, context.Canceled) {
+			sendLog(runtimeLogLevelError, err.Error())
+		}
 
 		// Static request generation failed, so just count the jobs without sending
 		for jobs.next() {
@@ -350,7 +354,8 @@ func (s sarin) workerDryRunNoStatsWithStatic(
 	counter *atomic.Uint64,
 	sendLog runtimeLogger,
 ) {
-	if err := requestGenerator(req); err != nil {
+	// A download our own stop cancelled is not a request error.
+	if err := requestGenerator(req); err != nil && (s.jobsCtx.Err() == nil || !errors.Is(err, context.Canceled)) {
 		sendLog(runtimeLogLevelError, err.Error())
 	}
 
