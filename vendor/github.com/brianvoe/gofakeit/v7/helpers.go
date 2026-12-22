@@ -65,7 +65,7 @@ func replaceWithNumbers(f *Faker, str string) string {
 		}
 	}
 	if str[0] == hashtag && bytestr[0] == '0' {
-		bytestr[0] = byte(f.IntN(8)+1) + '0'
+		bytestr[0] = byte(f.IntN(9)+1) + '0'
 	}
 
 	return string(bytestr)
@@ -119,7 +119,7 @@ func replaceWithNumbersAndLetters(f *Faker, str string) string {
 		}
 	}
 	if str[0] == hashtag && bytestr[0] == '0' {
-		bytestr[0] = byte(f.IntN(8)+1) + '0'
+		bytestr[0] = byte(f.IntN(9)+1) + '0'
 	}
 	for i := start; i < len(bytestr); i++ {
 		if bytestr[i] == questionmark {
@@ -136,7 +136,8 @@ func randLetter(f *Faker) rune {
 }
 
 func randCharacter(f *Faker, s string) string {
-	return string(s[f.Int64()%int64(len(s))])
+	// Clear the sign bit so the modulo is always a valid index.
+	return string(s[f.Uint64()&^(1<<63)%uint64(len(s))])
 }
 
 // Generate random lowercase ASCII letter between a and f
