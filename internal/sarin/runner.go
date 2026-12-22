@@ -14,6 +14,7 @@ import (
 
 	"github.com/charmbracelet/x/term"
 	"github.com/valyala/fasthttp"
+	"go.aykhans.me/sarin/internal/helpers"
 	"go.aykhans.me/sarin/internal/script"
 	"go.aykhans.me/sarin/internal/types"
 )
@@ -418,7 +419,7 @@ func (s sarin) newWriterLog(w io.Writer) (runtimeLogger, respLogger) {
 	logger := log.New(w, "", 0)
 
 	sendLog := gateSendLog(s.logInfo, s.logError, func(level runtimeLogLevel, text string) {
-		logger.Println(formatRuntimeLogLine(time.Now(), level, text))
+		logger.Println(formatRuntimeLogLine(time.Now(), level, helpers.SingleLine(text)))
 	})
 
 	var sendRespLog respLogger = noopRespLog
@@ -435,7 +436,7 @@ func (s sarin) newWriterLog(w io.Writer) (runtimeLogger, respLogger) {
 // same gating as newWriterLog.
 func (s sarin) newChannelLog(ch chan<- runtimeLog) (runtimeLogger, respLogger) {
 	sendLog := gateSendLog(s.logInfo, s.logError, func(level runtimeLogLevel, text string) {
-		ch <- runtimeLog{timestamp: time.Now(), level: level, text: text}
+		ch <- runtimeLog{timestamp: time.Now(), level: level, text: helpers.SingleLine(text)}
 	})
 
 	var sendRespLog respLogger = noopRespLog

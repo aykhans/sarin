@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"go.aykhans.me/sarin/internal/config"
+	"go.aykhans.me/sarin/internal/helpers"
 	"go.aykhans.me/sarin/internal/sarin"
 	"go.aykhans.me/sarin/internal/types"
 	"go.aykhans.me/sarin/internal/version"
@@ -123,8 +124,8 @@ func diagnostics(err error) []error {
 // printDiagnostic writes one line in the GNU form, "sarin: message" or "sarin:file:line: message".
 func printDiagnostic(err error) {
 	if fileErr, ok := errors.AsType[types.FileError](err); ok && fileErr.Line > 0 {
-		fmt.Fprintf(os.Stderr, "%s:%s:%d: %v\n", version.ProgramName, fileErr.Path, fileErr.Line, fileErr.Err)
+		fmt.Fprintf(os.Stderr, "%s:%s:%d: %s\n", version.ProgramName, fileErr.Path, fileErr.Line, helpers.SingleLine(fileErr.Err.Error()))
 		return
 	}
-	fmt.Fprintf(os.Stderr, "%s: %v\n", version.ProgramName, err)
+	fmt.Fprintf(os.Stderr, "%s: %s\n", version.ProgramName, helpers.SingleLine(err.Error()))
 }

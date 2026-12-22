@@ -1,7 +1,9 @@
 package script
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	lua "github.com/yuin/gopher-lua"
 )
@@ -37,7 +39,7 @@ func NewLuaEngine(scriptContent string) (*LuaEngine, error) {
 	// Execute the script to define the transform function
 	if err := L.DoString(scriptContent); err != nil {
 		L.Close()
-		return nil, fmt.Errorf("Lua script error: %w", err) //nolint:staticcheck // Lua is a proper noun
+		return nil, fmt.Errorf("Lua script error: %w", luaError(err)) //nolint:staticcheck // Lua is a proper noun
 	}
 
 	// Get the transform function
@@ -68,7 +70,7 @@ func (e *LuaEngine) Transform(req *RequestData) error {
 	e.state.Push(e.transform)
 	e.state.Push(reqTable)
 	if err := e.state.PCall(1, 1, nil); err != nil {
-		return fmt.Errorf("Lua script error: %w", err) //nolint:staticcheck // Lua is a proper noun
+		return fmt.Errorf("Lua script error: %w", luaError(err)) //nolint:staticcheck // Lua is a proper noun
 	}
 
 	// Get the result
@@ -193,4 +195,13 @@ func luaScalarString(v lua.LValue) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// luaError keeps only the Lua error value, without the stack traceback gopher-lua appends, so the error fits on one line.
+func luaError(err error) error {
+	apiErr, ok := errors.AsType[*lua.ApiError](err)
+	if !ok {
+		return err
+	}
+	return errors.New(strings.TrimSpace(apiErr.Object.String()))
 }
