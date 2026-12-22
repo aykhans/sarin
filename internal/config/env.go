@@ -35,7 +35,7 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 				fieldError(
 					parser.getFullEnvName("SHOW_CONFIG"),
 					showConfig,
-					errors.New("expected true or false"),
+					errExpectedBool,
 				),
 			)
 		} else {
@@ -55,7 +55,7 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 				fieldError(
 					parser.getFullEnvName("CONCURRENCY"),
 					concurrency,
-					errors.New("expected a whole number of 0 or more"),
+					errExpectedNumber,
 				),
 			)
 		} else {
@@ -71,7 +71,7 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 				fieldError(
 					parser.getFullEnvName("REQUESTS"),
 					requests,
-					errors.New("expected a whole number of 0 or more"),
+					errExpectedNumber,
 				),
 			)
 		} else {
@@ -87,7 +87,7 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 				fieldError(
 					parser.getFullEnvName("DURATION"),
 					duration,
-					errors.New("expected a duration such as 10s or 1h30m"),
+					errExpectedDuration,
 				),
 			)
 		} else {
@@ -119,7 +119,7 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 				fieldError(
 					parser.getFullEnvName("DRY_RUN"),
 					dryRun,
-					errors.New("expected true or false"),
+					errExpectedBool,
 				),
 			)
 		} else {
@@ -185,7 +185,7 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 				fieldError(
 					parser.getFullEnvName("TIMEOUT"),
 					timeout,
-					errors.New("expected a duration such as 10s or 1h30m"),
+					errExpectedDuration,
 				),
 			)
 		} else {
@@ -217,7 +217,7 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 				fieldError(
 					parser.getFullEnvName("INSECURE"),
 					insecure,
-					errors.New("expected true or false"),
+					errExpectedBool,
 				),
 			)
 		} else {
