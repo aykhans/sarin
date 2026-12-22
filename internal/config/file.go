@@ -184,37 +184,51 @@ func (ss *stringOrSliceField) UnmarshalYAML(node *yaml.Node) error {
 //   - Single map: {key1: value1, key2: [value2, value3]}
 //
 // Values can be either a single string or an array of strings.
-type keyValuesField []types.KeyValue[string, []string]
+// A bad entry goes to problems with its own line, so ParseYAML can report every one.
+type keyValuesField struct {
+	items    []types.KeyValue[string, []string]
+	problems []lineError
+}
+
+// lineError is a problem found while decoding, at the line of the node that caused it.
+type lineError struct {
+	line int
+	err  error
+}
 
 func (kv *keyValuesField) UnmarshalYAML(node *yaml.Node) error {
 	switch node.Kind {
 	case yaml.MappingNode:
 		// Handle single map: {key1: value1, key2: [value2]}
-		return kv.unmarshalMapping(node)
+		kv.unmarshalMapping(node)
 	case yaml.SequenceNode:
 		// Handle sequence of maps: [{key1: value1}, {key2: value2}]
 		for _, item := range node.Content {
 			if item.Kind != yaml.MappingNode {
-				return fmt.Errorf("expected a mapping in sequence, but got %s", yamlNodeName(item))
+				kv.addProblem(item, fmt.Errorf("expected a mapping in sequence, but got %s", yamlNodeName(item)))
+				continue
 			}
-			if err := kv.unmarshalMapping(item); err != nil {
-				return err
-			}
+			kv.unmarshalMapping(item)
 		}
-		return nil
 	default:
 		return fmt.Errorf("expected a mapping or sequence of mappings, but got %s", yamlNodeName(node))
 	}
+	return nil
 }
 
-func (kv *keyValuesField) unmarshalMapping(node *yaml.Node) error {
+func (kv *keyValuesField) addProblem(node *yaml.Node, err error) {
+	kv.problems = append(kv.problems, lineError{node.Line, err})
+}
+
+func (kv *keyValuesField) unmarshalMapping(node *yaml.Node) {
 	// MappingNode content is [key1, value1, key2, value2, ...]
 	for i := 0; i < len(node.Content); i += 2 {
 		keyNode := node.Content[i]
 		valueNode := node.Content[i+1]
 
 		if keyNode.Kind != yaml.ScalarNode {
-			return fmt.Errorf("expected a string key, but got %s", yamlNodeName(keyNode))
+			kv.addProblem(keyNode, fmt.Errorf("expected a string key, but got %s", yamlNodeName(keyNode)))
+			continue
 		}
 
 		key := keyNode.Value
@@ -226,17 +240,18 @@ func (kv *keyValuesField) unmarshalMapping(node *yaml.Node) error {
 		case yaml.SequenceNode:
 			for _, v := range valueNode.Content {
 				if v.Kind != yaml.ScalarNode {
-					return fmt.Errorf("expected string values in array for key %q, but got %s", key, yamlNodeName(v))
+					kv.addProblem(v, fmt.Errorf("expected string values in array for key %q, but got %s", key, yamlNodeName(v)))
+					continue
 				}
 				values = append(values, v.Value)
 			}
 		default:
-			return fmt.Errorf("expected a string or array of strings for key %q, but got %s", key, yamlNodeName(valueNode))
+			kv.addProblem(valueNode, fmt.Errorf("expected a string or array of strings for key %q, but got %s", key, yamlNodeName(valueNode)))
+			continue
 		}
 
-		*kv = append(*kv, types.KeyValue[string, []string]{Key: key, Value: values})
+		kv.items = append(kv.items, types.KeyValue[string, []string]{Key: key, Value: values})
 	}
-	return nil
 }
 
 type configYAML struct {
@@ -329,14 +344,19 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 
 	config.Methods = append(config.Methods, parsedData.Method...)
 	config.Bodies = append(config.Bodies, parsedData.Bodies...)
-	for _, kv := range parsedData.Params {
+	for _, kv := range parsedData.Params.items {
 		config.Params = append(config.Params, types.Param(kv))
 	}
-	for _, kv := range parsedData.Headers {
+	for _, kv := range parsedData.Headers.items {
 		config.Headers = append(config.Headers, types.Header(kv))
 	}
-	for _, kv := range parsedData.Cookies {
+	for _, kv := range parsedData.Cookies.items {
 		config.Cookies = append(config.Cookies, types.Cookie(kv))
+	}
+	for _, field := range []keyValuesField{parsedData.Params, parsedData.Headers, parsedData.Cookies} {
+		for _, problem := range field.problems {
+			fileErrors = append(fileErrors, types.NewFileError(path, problem.line, problem.err))
+		}
 	}
 	for _, proxy := range parsedData.Proxies {
 		if err := config.Proxies.Parse(proxy.value); err != nil {
