@@ -117,13 +117,18 @@ func fetchLocal(src string) ([]byte, error) {
 type urlField url.URL
 
 func (field *urlField) UnmarshalYAML(node *yaml.Node) error {
-	if node.Kind != yaml.ScalarNode {
-		return fmt.Errorf("expected a URL, but got %s", yamlNodeName(node))
+	// Decoding into a string first lets the yaml package check the value and its tag, as for any text field.
+	var raw string
+	if err := node.Decode(&raw); err != nil {
+		if loadError, ok := errors.AsType[*yaml.LoadError](err); ok {
+			return errors.New(yamlErrorText(loadError))
+		}
+		return err //nolint:wrapcheck
 	}
 
-	parsed, err := types.ParseURL(node.Value)
+	parsed, err := types.ParseURL(raw)
 	if err != nil {
-		return fmt.Errorf("invalid URL %q: %w", node.Value, err)
+		return fmt.Errorf("invalid URL %q: %w", raw, err)
 	}
 	*field = urlField(*parsed)
 	return nil
