@@ -390,9 +390,8 @@ func fieldError(field, value string, err error) error {
 // It can return the following errors, one per problem, joined with errors.Join:
 //   - errRequired
 //   - errNotPositive
-//   - the errors of validateScriptSource and script.ValidateScript
 //   - text/template parse errors
-func (config Config) Validate(ctx context.Context) error {
+func (config Config) Validate() error {
 	var errs []error
 	addFieldError := func(field, value string, err error) {
 		errs = append(errs, fieldError(field, value, err))
@@ -504,12 +503,26 @@ func (config Config) Validate(ctx context.Context) error {
 		}
 	}
 
-	// Create a context with timeout for script validation (loading from URLs)
-	scriptCtx, scriptCancel := context.WithTimeout(ctx, 30*time.Second)
-	defer scriptCancel()
+	errs = append(errs, ValidateTemplates(&config)...)
 
-	// A @file or @url reference is quoted, an inline script is not, since it can span many lines.
-	validateScripts := func(field string, sources []string, engineType script.EngineType) {
+	return errors.Join(errs...)
+}
+
+// LoadScripts reads every Lua and JavaScript script once and checks that it compiles.
+// A @file or @url reference is quoted in errors, an inline script is not, since it can span many lines.
+// It can return the following errors, one per bad script, joined with errors.Join:
+//   - script.ErrEmpty
+//   - errScriptSourceEmpty
+//   - errScriptURLNoHost
+//   - the errors of script.LoadSource and script.Source.Validate
+func (config Config) LoadScripts(ctx context.Context) (lua, js []*script.Source, err error) {
+	// Remote scripts get 30 seconds, ending sooner on a stop.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	var errs []error
+	load := func(field string, sources []string, engineType script.EngineType) []*script.Source {
+		loaded := make([]*script.Source, 0, len(sources))
 		for i, scriptSrc := range sources {
 			name := fmt.Sprintf("%s[%d]", field, i)
 			value := ""
@@ -517,21 +530,29 @@ func (config Config) Validate(ctx context.Context) error {
 				value = scriptSrc
 			}
 			if err := validateScriptSource(scriptSrc); err != nil {
-				addFieldError(name, value, err)
+				errs = append(errs, fieldError(name, value, err))
 				continue
 			}
-			// Validate script syntax, ignoring fetches aborted by a stop
-			if err := script.ValidateScript(scriptCtx, scriptSrc, engineType); err != nil && !errors.Is(err, context.Canceled) {
-				addFieldError(name, value, err)
+			// A fetch a stop aborted is no fault of the script, so it is not reported.
+			source, err := script.LoadSource(ctx, scriptSrc, engineType)
+			if err != nil {
+				if !errors.Is(err, context.Canceled) {
+					errs = append(errs, fieldError(name, value, err))
+				}
+				continue
 			}
+			if err := source.Validate(); err != nil {
+				errs = append(errs, fieldError(name, value, err))
+				continue
+			}
+			loaded = append(loaded, source)
 		}
+		return loaded
 	}
-	validateScripts("lua", config.Lua, script.EngineTypeLua)
-	validateScripts("js", config.Js, script.EngineTypeJavaScript)
 
-	errs = append(errs, ValidateTemplates(&config)...) //nolint:contextcheck // templates are only parsed here, with no file cache to fetch
-
-	return errors.Join(errs...)
+	lua = load("lua", config.Lua, script.EngineTypeLua)
+	js = load("js", config.Js, script.EngineTypeJavaScript)
+	return lua, js, errors.Join(errs...)
 }
 
 // ReadAllConfigs reads the CLI, env and config file sources and merges them.

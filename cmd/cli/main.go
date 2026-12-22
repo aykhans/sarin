@@ -46,12 +46,13 @@ func run() int {
 		return exitStatus(combinedConfig.Print())
 	}
 
-	err = combinedConfig.Validate(ctx)
+	validateErr := combinedConfig.Validate()
+	luaSources, jsSources, scriptErr := combinedConfig.LoadScripts(ctx)
 	// A stop aborts script fetches, so the errors they left are not reported.
 	if ctx.Err() != nil {
 		return stopCtrl.SignalExitStatus()
 	}
-	if err != nil {
+	if err := errors.Join(validateErr, scriptErr); err != nil {
 		return exitStatus(err)
 	}
 
@@ -64,7 +65,7 @@ func run() int {
 		combinedConfig.Cookies, combinedConfig.Bodies, combinedConfig.Proxies, combinedConfig.Values,
 		*combinedConfig.Output != config.ConfigOutputTypeNone,
 		*combinedConfig.DryRun, *combinedConfig.LogLevel, *combinedConfig.LogFile,
-		combinedConfig.Lua, combinedConfig.Js,
+		luaSources, jsSources,
 	)
 	if ctx.Err() != nil {
 		return stopCtrl.SignalExitStatus()

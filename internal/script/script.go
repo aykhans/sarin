@@ -96,46 +96,22 @@ func LoadSource(ctx context.Context, source string, engineType EngineType) (*Sou
 	}, nil
 }
 
-// LoadSources loads multiple script sources.
-// An error is prefixed with the script it came from, such as "lua[1]: ".
+// Validate checks the script's syntax and its transform function by compiling it once.
 // It can return the following errors:
-//   - the errors of LoadSource, wrapped
-func LoadSources(ctx context.Context, sources []string, engineType EngineType) ([]*Source, error) {
-	loaded := make([]*Source, 0, len(sources))
-	for i, src := range sources {
-		source, err := LoadSource(ctx, src, engineType)
-		if err != nil {
-			return nil, fmt.Errorf("%s[%d]: %w", engineType, i, err)
-		}
-		loaded = append(loaded, source)
-	}
-	return loaded, nil
-}
-
-// ValidateScript validates a script source by loading it and checking syntax.
-// It loads the script (from file/URL/inline), parses it, and verifies
-// that a 'transform' function is defined.
-// It can return the following errors:
-//   - ErrEmpty
 //   - errTransformMissing
 //   - errTransformAsync
-//   - the errors of LoadSource
-func ValidateScript(ctx context.Context, source string, engineType EngineType) error {
-	// Load the script source
-	src, err := LoadSource(ctx, source, engineType)
-	if err != nil {
-		return err
-	}
-
-	// Creating an engine validates the syntax and the transform function
-	var engine Engine
-	switch engineType {
+func (s *Source) Validate() error {
+	var (
+		engine Engine
+		err    error
+	)
+	switch s.EngineType {
 	case EngineTypeLua:
-		engine, err = NewLuaEngine(src.Content)
+		engine, err = NewLuaEngine(s.Content)
 	case EngineTypeJavaScript:
-		engine, err = NewJsEngine(src.Content)
+		engine, err = NewJsEngine(s.Content)
 	default:
-		return fmt.Errorf("unknown engine type: %s", string(engineType))
+		return fmt.Errorf("unknown engine type: %s", string(s.EngineType))
 	}
 
 	if err != nil {

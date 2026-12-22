@@ -211,9 +211,6 @@ type sarin struct {
 
 // NewSarin creates a new sarin instance for load testing.
 // It can return the following errors:
-//   - script.ErrEmpty
-//   - *fs.PathError
-//   - *url.Error
 //   - errProxyNoContextDialer
 func NewSarin(
 	ctx context.Context,
@@ -236,8 +233,8 @@ func NewSarin(
 	dryRun bool,
 	logLevel string,
 	logFile string,
-	luaScripts []string,
-	jsScripts []string,
+	luaSources []*script.Source,
+	jsSources []*script.Source,
 ) (*sarin, error) {
 	if workers == 0 {
 		workers = 1
@@ -260,17 +257,6 @@ func NewSarin(
 	}
 
 	hostClients, err := NewHostClients(ctx, timeout, proxyURLs, workers, requestURL, skipCertVerify, maxResponseBody)
-	if err != nil {
-		return nil, err
-	}
-
-	// Load script sources
-	luaSources, err := script.LoadSources(ctx, luaScripts, script.EngineTypeLua)
-	if err != nil {
-		return nil, err
-	}
-
-	jsSources, err := script.LoadSources(ctx, jsScripts, script.EngineTypeJavaScript)
 	if err != nil {
 		return nil, err
 	}
