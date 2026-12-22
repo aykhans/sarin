@@ -124,7 +124,7 @@ func diagnostics(err error) []error {
 // printDiagnostic writes one line in the GNU form, "sarin: message" or "sarin:file:line: message".
 func printDiagnostic(err error) {
 	if fileErr, ok := errors.AsType[types.FileError](err); ok && fileErr.Line > 0 {
-		fmt.Fprintf(os.Stderr, "%s:%s:%d: %s\n", version.ProgramName, fileErr.Path, fileErr.Line, helpers.SingleLine(fileErr.Err.Error()))
+		fmt.Fprintf(os.Stderr, "%s:%s:%d: %s\n", version.ProgramName, helpers.SingleLine(fileErr.Path), fileErr.Line, helpers.SingleLine(fileErr.Err.Error()))
 		return
 	}
 	fmt.Fprintf(os.Stderr, "%s: %s\n", version.ProgramName, helpers.SingleLine(err.Error()))
