@@ -75,20 +75,23 @@ func run() int {
 	}
 
 	// A stop during the run still prints the results, so it ends with status 0.
-	if err := srn.Start(stopCtrl); err != nil {
-		return exitStatus(err)
+	runErr := srn.Start(stopCtrl)
+	if _, ok := errors.AsType[sarin.LogWriteError](runErr); runErr != nil && !ok {
+		return exitStatus(runErr)
 	}
 
+	var outputErr error
 	switch *combinedConfig.Output {
 	case config.ConfigOutputTypeNone:
-		return 0
 	case config.ConfigOutputTypeJSON:
-		return exitStatus(srn.GetResponses().PrintJSON())
+		outputErr = srn.GetResponses().PrintJSON()
 	case config.ConfigOutputTypeYAML:
-		return exitStatus(srn.GetResponses().PrintYAML())
+		outputErr = srn.GetResponses().PrintYAML()
 	default:
-		return exitStatus(srn.GetResponses().PrintTable())
+		outputErr = srn.GetResponses().PrintTable()
 	}
+	// A failed log write still lets the run finish, so it is reported after the results.
+	return exitStatus(errors.Join(runErr, outputErr))
 }
 
 // exitStatus reports err on stderr and returns the status to exit with, 0 for a nil err.

@@ -314,6 +314,7 @@ func (s sarin) GetResponses() *SarinResponseData {
 // It can return the following errors:
 //   - *fs.PathError, when the log file cannot be opened
 //   - script.ChainError, when a script's top-level code fails while the workers' copies are set up
+//   - LogWriteError, when a runtime log line could not be written, the run itself finished
 func (s sarin) Start(stopCtrl *StopController) error {
 	var workersWG sync.WaitGroup
 
@@ -363,14 +364,15 @@ func (s sarin) Start(stopCtrl *StopController) error {
 	var (
 		sendLog     runtimeLogger
 		sendRespLog respLogger
+		logOut      *logWriter
 	)
 	switch {
 	case logFile != nil:
-		sendLog, sendRespLog = s.newWriterLog(logFile)
+		sendLog, sendRespLog, logOut = s.newWriterLog(logFile)
 	case runTUI:
 		sendLog, sendRespLog = s.newChannelLog(tuiLogChannel)
 	default:
-		sendLog, sendRespLog = s.newWriterLog(os.Stderr)
+		sendLog, sendRespLog, logOut = s.newWriterLog(os.Stderr)
 	}
 
 	// Every worker's scripts are set up before any request, so a failure sends nothing.
@@ -408,16 +410,26 @@ func (s sarin) Start(stopCtrl *StopController) error {
 		<-streamCh
 	}
 
+	// A file system may report a failed write only when the file is closed.
+	if logFile != nil {
+		if err := logFile.Close(); err != nil && logOut.err == nil {
+			logOut.err = err
+		}
+	}
+	if logOut != nil && logOut.err != nil {
+		return LogWriteError{logOut.err}
+	}
 	return nil
 }
 
 // newWriterLog builds the loggers that write formatted lines to w (a log file or
 // stderr). sendLog stays general (it filters by each log's level), while sendRespLog
 // only ever emits info, so its decision is baked once into a no-op when off.
-func (s sarin) newWriterLog(w io.Writer) (runtimeLogger, respLogger) {
+func (s sarin) newWriterLog(w io.Writer) (runtimeLogger, respLogger, *logWriter) {
 	// log.Logger serializes writes with its own mutex, so concurrent workers
 	// won't interleave lines.
-	logger := log.New(w, "", 0)
+	out := &logWriter{w: w}
+	logger := log.New(out, "", 0)
 
 	sendLog := gateSendLog(s.logInfo, s.logError, func(level runtimeLogLevel, text string) {
 		logger.Println(formatRuntimeLogLine(time.Now(), level, helpers.SingleLine(text)))
@@ -430,7 +442,27 @@ func (s sarin) newWriterLog(w io.Writer) (runtimeLogger, respLogger) {
 		}
 	}
 
-	return sendLog, sendRespLog
+	return sendLog, sendRespLog, out
+}
+
+// logWriter saves the first failed write and skips all writes after it.
+// The logger never calls Write from two goroutines at once, so err needs no lock.
+type logWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (lw *logWriter) Write(p []byte) (int, error) {
+	if lw.err != nil {
+		return len(p), nil
+	}
+
+	n, err := lw.w.Write(p)
+	if err != nil {
+		lw.err = err
+	}
+
+	return n, err
 }
 
 // newChannelLog builds the loggers that feed the TUI log box through ch, with the

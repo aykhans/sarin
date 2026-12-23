@@ -16,6 +16,21 @@ var (
 	errCaptchaProcessing       = errors.New("captcha task still processing")
 )
 
+// LogWriteError is a runtime log line that could not be written, while the run itself finished.
+type LogWriteError struct {
+	Err error
+}
+
+var _ error = LogWriteError{}
+
+func (e LogWriteError) Error() string {
+	return e.Err.Error()
+}
+
+func (e LogWriteError) Unwrap() error {
+	return e.Err
+}
+
 // captchaRequestError is a captcha API call that failed in transit, which the poll loop retries.
 type captchaRequestError struct {
 	Endpoint string
