@@ -101,31 +101,33 @@ func (field *urlField) UnmarshalYAML(node *yaml.Node) error {
 }
 
 // proxiesField keeps each proxy with its line, so ParseYAML can report every bad one where it is.
-type proxiesField struct {
-	entries  []proxyEntry
-	problems []lineError
-}
+// It is a slice, so the yaml package rejects a null-tagged mapping here as it does for the other list fields.
+type proxiesField []proxyEntry
 
+// proxyEntry is one proxy, or the problem decoding it when err is set.
 type proxyEntry struct {
 	value string
 	line  int
+	err   error
 }
 
 // UnmarshalYAML accepts the same shapes as stringOrSliceField and skips null entries, as a []string decode does.
 func (field *proxiesField) UnmarshalYAML(node *yaml.Node) error {
 	switch node.Kind {
 	case yaml.ScalarNode:
-		field.entries = []proxyEntry{{node.Value, node.Line}}
+		*field = proxiesField{{value: node.Value, line: node.Line}}
 		return nil
 	case yaml.SequenceNode:
 		for _, item := range node.Content {
 			var value *string
 			if err := item.Decode(&value); err != nil {
-				field.problems = append(field.problems, nodeProblems(item, err)...)
+				for _, problem := range nodeProblems(item, err) {
+					*field = append(*field, proxyEntry{line: problem.line, err: problem.err})
+				}
 				continue
 			}
 			if value != nil {
-				field.entries = append(field.entries, proxyEntry{*value, item.Line})
+				*field = append(*field, proxyEntry{value: *value, line: item.Line})
 			}
 		}
 		return nil
@@ -161,10 +163,15 @@ func (ss *stringOrSliceField) UnmarshalYAML(node *yaml.Node) error {
 //   - Single map: {key1: value1, key2: [value2, value3]}
 //
 // Values can be either a single string or an array of strings.
-// A bad entry goes to problems with its own line, so ParseYAML can report every one.
-type keyValuesField struct {
-	items    []types.KeyValue[string, []string]
-	problems []lineError
+// A bad entry is kept with its own line, so ParseYAML can report every one.
+// It is a slice, so the yaml package rejects a null-tagged mapping here as it does for the other list fields.
+type keyValuesField []keyValueEntry
+
+// keyValueEntry is one key with its values, or the problem decoding it when err is set.
+type keyValueEntry struct {
+	item types.KeyValue[string, []string]
+	line int
+	err  error
 }
 
 // lineError is a problem found while decoding, at the line of the node that caused it.
@@ -218,7 +225,7 @@ func (kv *keyValuesField) UnmarshalYAML(node *yaml.Node) error {
 }
 
 func (kv *keyValuesField) addProblem(node *yaml.Node, err error) {
-	kv.problems = append(kv.problems, lineError{node.Line, err})
+	*kv = append(*kv, keyValueEntry{line: node.Line, err: err})
 }
 
 func (kv *keyValuesField) unmarshalMapping(node *yaml.Node) {
@@ -251,7 +258,7 @@ func (kv *keyValuesField) unmarshalMapping(node *yaml.Node) {
 			continue
 		}
 
-		kv.items = append(kv.items, types.KeyValue[string, []string]{Key: key, Value: values})
+		*kv = append(*kv, keyValueEntry{item: types.KeyValue[string, []string]{Key: key, Value: values}})
 	}
 }
 
@@ -335,24 +342,20 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 
 	config.Methods = append(config.Methods, parsedData.Method...)
 	config.Bodies = append(config.Bodies, parsedData.Bodies...)
-	for _, kv := range parsedData.Params.items {
+	for _, kv := range keyValueItems(path, parsedData.Params, &fileErrors) {
 		config.Params = append(config.Params, types.Param(kv))
 	}
-	for _, kv := range parsedData.Headers.items {
+	for _, kv := range keyValueItems(path, parsedData.Headers, &fileErrors) {
 		config.Headers = append(config.Headers, types.Header(kv))
 	}
-	for _, kv := range parsedData.Cookies.items {
+	for _, kv := range keyValueItems(path, parsedData.Cookies, &fileErrors) {
 		config.Cookies = append(config.Cookies, types.Cookie(kv))
 	}
-	for _, field := range []keyValuesField{parsedData.Params, parsedData.Headers, parsedData.Cookies} {
-		for _, problem := range field.problems {
-			fileErrors = append(fileErrors, types.NewFileError(path, problem.line, problem.err))
+	for _, proxy := range parsedData.Proxies {
+		if proxy.err != nil {
+			fileErrors = append(fileErrors, types.NewFileError(path, proxy.line, proxy.err))
+			continue
 		}
-	}
-	for _, problem := range parsedData.Proxies.problems {
-		fileErrors = append(fileErrors, types.NewFileError(path, problem.line, problem.err))
-	}
-	for _, proxy := range parsedData.Proxies.entries {
 		if err := config.Proxies.Parse(proxy.value); err != nil {
 			fileErrors = append(fileErrors, types.NewFileError(path, proxy.line, fmt.Errorf("invalid proxy %q: %w", proxy.value, err)))
 		}
@@ -371,6 +374,19 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 	config.Js = append(config.Js, parsedData.Js...)
 
 	return config, nil
+}
+
+// keyValueItems returns the decoded items of field and adds a FileError for each bad entry to fileErrors.
+func keyValueItems(path string, field keyValuesField, fileErrors *[]types.FileError) []types.KeyValue[string, []string] {
+	items := make([]types.KeyValue[string, []string], 0, len(field))
+	for _, entry := range field {
+		if entry.err != nil {
+			*fileErrors = append(*fileErrors, types.NewFileError(path, entry.line, entry.err))
+			continue
+		}
+		items = append(items, entry.item)
+	}
+	return items
 }
 
 // configYAMLTypeName is the Go type name the yaml package puts in its messages.
@@ -462,21 +478,26 @@ func yamlErrorText(loadError *yaml.LoadError) string {
 
 // yamlTypeNames maps the Go types and YAML tags the yaml package prints to words a user knows.
 var yamlTypeNames = map[string]string{
-	"!!str":            "text",
-	"!!int":            "a number",
-	"!!float":          "a number",
-	"!!bool":           "true or false",
-	"!!seq":            "a list",
-	"!!map":            "a mapping",
-	"!!null":           "an empty value",
-	"!!timestamp":      "a date",
-	"!!binary":         "binary data",
-	"string":           "text",
-	"bool":             "true or false",
-	"uint":             "a whole number of 0 or more",
-	"uint64":           "a whole number of 0 or more",
-	"time.Duration":    "a duration such as 10s",
-	configYAMLTypeName: "a mapping of config keys",
+	"!!str":                     "text",
+	"!!int":                     "a number",
+	"!!float":                   "a number",
+	"!!bool":                    "true or false",
+	"!!seq":                     "a list",
+	"!!map":                     "a mapping",
+	"!!null":                    "an empty value",
+	"!!timestamp":               "a date",
+	"!!binary":                  "binary data",
+	"string":                    "text",
+	"bool":                      "true or false",
+	"uint":                      "a whole number of 0 or more",
+	"uint64":                    "a whole number of 0 or more",
+	"time.Duration":             "a duration such as 10s",
+	"config.stringOrSliceField": "a string or a list of strings",
+	"config.proxiesField":       "a string or a list of strings",
+	"config.keyValuesField":     "a mapping or a list of mappings",
+	"config.keyValueEntry":      "a mapping",
+	"config.proxyEntry":         "text",
+	configYAMLTypeName:          "a mapping of config keys",
 }
 
 // yamlNodeName names what a node holds, so an error can say "a list" instead of a kind number.
