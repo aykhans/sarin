@@ -246,6 +246,11 @@ func (kv *keyValuesField) unmarshalMapping(node *yaml.Node) {
 		case yaml.ScalarNode:
 			values = []string{valueNode.Value}
 		case yaml.SequenceNode:
+			// An empty list leaves the key no value to send, which the request generator cannot handle.
+			if len(valueNode.Content) == 0 {
+				kv.addProblem(valueNode, fmt.Errorf("expected at least one value for key %q, but got an empty list", key))
+				continue
+			}
 			for _, v := range valueNode.Content {
 				if v.Kind != yaml.ScalarNode {
 					kv.addProblem(v, fmt.Errorf("expected string values in array for key %q, but got %s", key, yamlNodeName(v)))
