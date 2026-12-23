@@ -290,6 +290,11 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 		path       = parser.configFile.Path()
 	)
 
+	// A file that is not valid YAML or holds a second document is reported as only that, nothing in it is decoded.
+	if err := checkSingleDocument(path, data); err != nil {
+		return nil, err
+	}
+
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	var fileErrors []types.FileError
@@ -300,22 +305,6 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 			return nil, joinFileErrors(yamlFileErrors(path, err))
 		}
 		fileErrors = yamlFileErrors(path, err)
-	}
-
-	// Decode reads one document, so anything after the first "---" would be dropped silently.
-	for {
-		var next yaml.Node
-		err := decoder.Decode(&next)
-		if err == io.EOF { //nolint:errorlint
-			break
-		}
-		if err != nil {
-			return nil, joinFileErrors(append(fileErrors, yamlFileErrors(path, err)...))
-		}
-		if !isEmptyDocument(&next) {
-			fileErrors = append(fileErrors, types.NewFileError(path, next.Line, errYAMLMultipleDocuments))
-			break
-		}
 	}
 
 	config.ShowConfig = parsedData.ShowConfig
@@ -385,6 +374,28 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 
 // configYAMLTypeName is the Go type name the yaml package puts in its messages.
 var configYAMLTypeName = reflect.TypeFor[configYAML]().String()
+
+// checkSingleDocument fails when the file is not valid YAML or holds more than one document, a trailing empty one aside.
+// Decode reads only the first document, so anything after a "---" would be dropped silently.
+// It can return the following errors:
+//   - types.FileError, with errYAMLMultipleDocuments at the line the second document starts
+//   - types.FileError values for a syntax error, joined with errors.Join
+func checkSingleDocument(path string, data []byte) error {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	for index := 0; ; index++ {
+		var document yaml.Node
+		err := decoder.Decode(&document)
+		if err == io.EOF { //nolint:errorlint
+			return nil
+		}
+		if err != nil {
+			return joinFileErrors(yamlFileErrors(path, err))
+		}
+		if index > 0 && !isEmptyDocument(&document) {
+			return types.NewFileError(path, document.Line, errYAMLMultipleDocuments)
+		}
+	}
+}
 
 // isEmptyDocument reports whether a document holds nothing, which a trailing "---" produces.
 // A null tag alone is not enough, since a user can hang it on a mapping that does hold content.
