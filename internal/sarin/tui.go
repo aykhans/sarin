@@ -14,6 +14,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"go.aykhans.me/sarin/internal/version"
 )
 
 type tickMsg time.Time
@@ -336,7 +337,7 @@ func (s sarin) streamProgress(
 	}()
 
 	if _, err := stopCtrl.RunProgram(program); err != nil {
-		fmt.Fprintln(os.Stderr, "progress display: "+err.Error())
+		fmt.Fprintln(os.Stderr, version.ProgramName+": progress display: "+err.Error())
 	}
 
 	done <- struct{}{}

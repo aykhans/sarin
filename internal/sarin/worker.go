@@ -1,6 +1,7 @@
 package sarin
 
 import (
+	"context"
 	"errors"
 	"net"
 	"strconv"
@@ -10,7 +11,6 @@ import (
 
 	"github.com/valyala/fasthttp"
 	"go.aykhans.me/sarin/internal/script"
-	"go.aykhans.me/sarin/internal/types"
 )
 
 const dryRunResponseKey = "dry-run"
@@ -36,7 +36,7 @@ func statusCodeToString(code int) string {
 // responseErrorKey drops the local address, whose port would mint a stats entry per connection.
 func responseErrorKey(err error) string {
 	if errors.Is(err, fasthttp.ErrBodyTooLarge) {
-		return types.ErrResponseBodyTooLarge.Error()
+		return errResponseBodyTooLarge.Error()
 	}
 
 	message := err.Error()
@@ -55,13 +55,15 @@ func responseErrorKey(err error) string {
 // A script picks its own URLs and error texts, so the message would mint a new
 // stats entry per request. The full message still goes to the runtime log.
 func requestErrorKey(err error) string {
-	if chainErr, ok := errors.AsType[types.ScriptChainError](err); ok {
+	if chainErr, ok := errors.AsType[script.ChainError](err); ok {
 		return chainErr.EngineType + " script[" + strconv.Itoa(chainErr.Index) + "] error"
 	}
 	return "request generation error"
 }
 
+// Worker sends requests until the jobs run out, using scriptTransformer, nil without scripts, which it closes.
 func (s sarin) Worker(
+	scriptTransformer *script.Transformer,
 	jobs *jobSource,
 	counter *atomic.Uint64,
 	sendLog runtimeLogger,
@@ -72,15 +74,7 @@ func (s sarin) Worker(
 	defer fasthttp.ReleaseRequest(req)
 	defer fasthttp.ReleaseResponse(resp)
 
-	// Create script transformer for this worker (engines are not thread-safe)
-	// Scripts are pre-validated in NewSarin, so this should not fail
-	var scriptTransformer *script.Transformer
-	if !s.scriptChain.IsEmpty() {
-		var err error
-		scriptTransformer, err = s.scriptChain.NewTransformer()
-		if err != nil {
-			panic(err)
-		}
+	if scriptTransformer != nil {
 		defer scriptTransformer.Close()
 	}
 
@@ -248,7 +242,10 @@ func (s sarin) workerNoStatsWithStatic(
 	sendRespLog respLogger,
 ) {
 	if err := requestGenerator(req); err != nil {
-		sendLog(runtimeLogLevelError, err.Error())
+		// A download our own stop cancelled is not a request error.
+		if s.jobsCtx.Err() == nil || !errors.Is(err, context.Canceled) {
+			sendLog(runtimeLogLevelError, err.Error())
+		}
 
 		// Static request generation failed, so just count the jobs without sending
 		for jobs.next() {
@@ -351,7 +348,8 @@ func (s sarin) workerDryRunNoStatsWithStatic(
 	counter *atomic.Uint64,
 	sendLog runtimeLogger,
 ) {
-	if err := requestGenerator(req); err != nil {
+	// A download our own stop cancelled is not a request error.
+	if err := requestGenerator(req); err != nil && (s.jobsCtx.Err() == nil || !errors.Is(err, context.Canceled)) {
 		sendLog(runtimeLogLevelError, err.Error())
 	}
 

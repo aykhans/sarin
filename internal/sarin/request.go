@@ -2,6 +2,7 @@ package sarin
 
 import (
 	"bytes"
+	"fmt"
 	"maps"
 	"math/rand/v2"
 	"net/url"
@@ -10,9 +11,9 @@ import (
 
 	"github.com/joho/godotenv"
 	"github.com/valyala/fasthttp"
+	"go.aykhans.me/sarin/internal/helpers"
 	"go.aykhans.me/sarin/internal/script"
 	"go.aykhans.me/sarin/internal/types"
-	utilsSlice "go.aykhans.me/utils/slice"
 )
 
 type RequestGenerator func(*fasthttp.Request) error
@@ -355,12 +356,12 @@ func NewValuesGeneratorFunc(values []string, lazyRoot func() *template.Template)
 		for _, generator := range generators {
 			rendered, err = generator(nil)
 			if err != nil {
-				return valuesData{}, types.NewTemplateRenderError(err)
+				return valuesData{}, err
 			}
 
 			data, err = godotenv.Unmarshal(rendered)
 			if err != nil {
-				return valuesData{}, types.NewTemplateRenderError(err)
+				return valuesData{}, fmt.Errorf("template rendering: %w", err)
 			}
 
 			maps.Copy(result, data)
@@ -393,7 +394,7 @@ func createTemplateFunc(value string, lazyRoot func() *template.Template) (func(
 		return func(data any) (string, error) {
 			buf.Reset()
 			if err = tmpl.Execute(&buf, data); err != nil {
-				return "", types.NewTemplateRenderError(err)
+				return "", fmt.Errorf("template rendering: %w", err)
 			}
 			return buf.String(), nil
 		}, true
@@ -443,7 +444,7 @@ func buildKeyValueGenerators[T keyValueItem](
 
 		generators[generatorIndex] = keyValueGenerator{
 			Key:   keyFunc,
-			Value: utilsSlice.RandomCycle(localRand, valueFuncs...),
+			Value: helpers.RandomCycle(localRand, valueFuncs...),
 		}
 
 		if len(keyValue.Value) > 1 {
@@ -476,5 +477,5 @@ func buildStringSliceGenerator(
 		valueFuncs[i] = valueFunc
 	}
 
-	return utilsSlice.RandomCycle(localRand, valueFuncs...), isDynamic
+	return helpers.RandomCycle(localRand, valueFuncs...), isDynamic
 }

@@ -48,8 +48,6 @@ github.com/clipperhouse/displaywidth
 # github.com/clipperhouse/uax29/v2 v2.7.0
 ## explicit; go 1.18
 github.com/clipperhouse/uax29/v2/graphemes
-# github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
-## explicit
 # github.com/dlclark/regexp2/v2 v2.15.0
 ## explicit; go 1.25
 github.com/dlclark/regexp2/v2
@@ -104,8 +102,6 @@ github.com/molecule-man/go-brrr/internal/encoder
 # github.com/muesli/cancelreader v0.2.2
 ## explicit; go 1.17
 github.com/muesli/cancelreader
-# github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
-## explicit
 # github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06
 ## explicit; go 1.23
 github.com/rivo/uniseg
@@ -126,11 +122,6 @@ github.com/yuin/gopher-lua
 github.com/yuin/gopher-lua/ast
 github.com/yuin/gopher-lua/parse
 github.com/yuin/gopher-lua/pm
-# go.aykhans.me/utils v1.0.7
-## explicit; go 1.25.0
-go.aykhans.me/utils/errors
-go.aykhans.me/utils/parser
-go.aykhans.me/utils/slice
 # go.yaml.in/yaml/v4 v4.0.0
 ## explicit; go 1.18
 go.yaml.in/yaml/v4

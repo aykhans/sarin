@@ -1,13 +1,12 @@
 package script
 
 import (
+	"fmt"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
-
-	"go.aykhans.me/sarin/internal/types"
 )
 
 // HTTPRequest is a request made by a script through the http.* functions.
@@ -85,49 +84,40 @@ type httpBridge struct {
 }
 
 // It can return the following errors:
-//   - types.ErrScriptHTTPOutsideTransform
-//   - types.ErrScriptHTTPUnavailable
-//   - types.ErrScriptHTTPMethodEmpty
+//   - errHTTPOutsideTransform
+//   - errHTTPUnavailable
+//   - errHTTPMethodEmpty
 //   - any error returned by the doer
 func (b *httpBridge) do(req *HTTPRequest) (*HTTPResponse, error) {
 	if !b.active {
-		return nil, types.ErrScriptHTTPOutsideTransform
+		return nil, errHTTPOutsideTransform
 	}
 	if b.doer == nil {
-		return nil, types.ErrScriptHTTPUnavailable
+		return nil, errHTTPUnavailable
 	}
 	if req.Method == "" {
-		return nil, types.ErrScriptHTTPMethodEmpty
+		return nil, errHTTPMethodEmpty
 	}
 	return b.doer.Do(req)
 }
 
 // parseHTTPMaxRedirects checks that the redirect limit is a non-negative whole number.
-// It can return the following errors:
-//   - types.ScriptHTTPOptionError
 func parseHTTPMaxRedirects(count float64) (int, error) {
 	if math.IsNaN(count) || count < 0 || count > httpMaxRedirectsLimit || count != math.Trunc(count) {
-		return 0, types.NewScriptHTTPOptionError(
-			httpOptionMaxRedirects,
-			types.NewScriptTypeError(
-				"a whole number between 0 and "+strconv.Itoa(httpMaxRedirectsLimit),
-				strconv.FormatFloat(count, 'g', -1, 64),
-			),
-		)
+		return 0, fmt.Errorf("http option %q: expected a whole number between 0 and %d, got %s",
+			httpOptionMaxRedirects, httpMaxRedirectsLimit, strconv.FormatFloat(count, 'g', -1, 64))
 	}
 	return int(count), nil
 }
 
 // parseHTTPTimeout parses a Go duration string such as "500ms" or "2s".
-// It can return the following errors:
-//   - types.ScriptHTTPOptionError
 func parseHTTPTimeout(value string) (time.Duration, error) {
 	timeout, err := time.ParseDuration(value)
 	if err != nil {
-		return 0, types.NewScriptHTTPOptionError(httpOptionTimeout, err)
+		return 0, fmt.Errorf("http option %q: %w", httpOptionTimeout, err)
 	}
 	if timeout <= 0 {
-		return 0, types.NewScriptHTTPOptionError(httpOptionTimeout, types.NewScriptTypeError("a duration greater than 0", value))
+		return 0, fmt.Errorf("http option %q: expected a duration greater than 0, got %s", httpOptionTimeout, value)
 	}
 	return timeout, nil
 }

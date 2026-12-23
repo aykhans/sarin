@@ -3,11 +3,12 @@ package sarin
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"log"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/charmbracelet/x/term"
 	"github.com/valyala/fasthttp"
+	"go.aykhans.me/sarin/internal/helpers"
 	"go.aykhans.me/sarin/internal/script"
 	"go.aykhans.me/sarin/internal/types"
 )
@@ -211,9 +213,7 @@ type sarin struct {
 
 // NewSarin creates a new sarin instance for load testing.
 // It can return the following errors:
-//   - types.ProxyDialError
-//   - types.ErrScriptEmpty
-//   - types.ScriptLoadError
+//   - errProxyNoContextDialer
 func NewSarin(
 	ctx context.Context,
 	methods []string,
@@ -235,8 +235,8 @@ func NewSarin(
 	dryRun bool,
 	logLevel string,
 	logFile string,
-	luaScripts []string,
-	jsScripts []string,
+	luaSources []*script.Source,
+	jsSources []*script.Source,
 ) (*sarin, error) {
 	if workers == 0 {
 		workers = 1
@@ -259,17 +259,6 @@ func NewSarin(
 	}
 
 	hostClients, err := NewHostClients(ctx, timeout, proxyURLs, workers, requestURL, skipCertVerify, maxResponseBody)
-	if err != nil {
-		return nil, err
-	}
-
-	// Load script sources
-	luaSources, err := script.LoadSources(ctx, luaScripts, script.EngineTypeLua)
-	if err != nil {
-		return nil, err
-	}
-
-	jsSources, err := script.LoadSources(ctx, jsScripts, script.EngineTypeJavaScript)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +295,7 @@ func NewSarin(
 		logFile:           logFile,
 		hostClients:       hostClients,
 		scriptHTTPClients: scriptHTTPClients,
-		fileCache:         NewFileCache(time.Second * 30),
+		fileCache:         NewFileCache(ctx, time.Second*30),
 		scriptChain:       scriptChain,
 	}
 
@@ -321,7 +310,12 @@ func (s sarin) GetResponses() *SarinResponseData {
 	return s.responses
 }
 
-func (s sarin) Start(stopCtrl *StopController) {
+// Start runs the load test until every request is sent or the run is stopped.
+// It can return the following errors:
+//   - *fs.PathError, when the log file cannot be opened
+//   - script.ChainError, when a script's top-level code fails while the workers' copies are set up
+//   - LogWriteError, when a runtime log line could not be written, the run itself finished
+func (s sarin) Start(stopCtrl *StopController) error {
 	var workersWG sync.WaitGroup
 
 	var counter atomic.Uint64
@@ -341,14 +335,12 @@ func (s sarin) Start(stopCtrl *StopController) {
 	// (i.e. logs are enabled and not redirected to a file).
 	runTUI := showProgressBar || (onTerminal && (s.logInfo || s.logError) && s.logFile == "")
 
-	// Open the log file up front, before registering any defer, so a bad path
-	// exits cleanly.
+	// Open the log file up front, before anything starts, so a bad path stops nothing midway.
 	var logFile *os.File
 	if s.logFile != "" {
 		f, err := os.OpenFile(s.logFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "failed to open log file "+s.logFile+": "+err.Error())
-			os.Exit(1)
+			return err
 		}
 		defer f.Close() //nolint:errcheck
 		logFile = f
@@ -364,7 +356,7 @@ func (s sarin) Start(stopCtrl *StopController) {
 		streamCtx, streamCancel = context.WithCancel(context.Background())
 		defer streamCancel()
 		streamCh = make(chan struct{})
-		tuiLogChannel = make(chan runtimeLog, max(s.workers, 1))
+		tuiLogChannel = make(chan runtimeLog, s.workers)
 	}
 
 	// Route logs: to the file if given, else to the TUI log box while it runs,
@@ -372,14 +364,24 @@ func (s sarin) Start(stopCtrl *StopController) {
 	var (
 		sendLog     runtimeLogger
 		sendRespLog respLogger
+		logOut      *logWriter
 	)
 	switch {
 	case logFile != nil:
-		sendLog, sendRespLog = s.newWriterLog(logFile)
+		sendLog, sendRespLog, logOut = s.newWriterLog(logFile)
 	case runTUI:
 		sendLog, sendRespLog = s.newChannelLog(tuiLogChannel)
 	default:
-		sendLog, sendRespLog = s.newWriterLog(os.Stderr)
+		sendLog, sendRespLog, logOut = s.newWriterLog(os.Stderr)
+	}
+
+	// Every worker's scripts are set up before any request, so a failure sends nothing.
+	transformers, err := s.newTransformers()
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return err
 	}
 
 	// The deadline is a graceful stop, so one Ctrl+C after it forces the exit.
@@ -389,7 +391,7 @@ func (s sarin) Start(stopCtrl *StopController) {
 	}
 
 	// Start workers
-	s.startWorkers(&workersWG, jobs, &counter, sendLog, sendRespLog)
+	s.startWorkers(&workersWG, transformers, jobs, &counter, sendLog, sendRespLog)
 
 	if runTUI {
 		go s.streamProgress(streamCtx, stopCtrl, streamCh, totalRequests, &counter, tuiLogChannel, showProgressBar)
@@ -407,18 +409,30 @@ func (s sarin) Start(stopCtrl *StopController) {
 		// Wait until progress streaming has completely stopped
 		<-streamCh
 	}
+
+	// A file system may report a failed write only when the file is closed.
+	if logFile != nil {
+		if err := logFile.Close(); err != nil && logOut.err == nil {
+			logOut.err = err
+		}
+	}
+	if logOut != nil && logOut.err != nil {
+		return LogWriteError{logOut.err}
+	}
+	return nil
 }
 
 // newWriterLog builds the loggers that write formatted lines to w (a log file or
 // stderr). sendLog stays general (it filters by each log's level), while sendRespLog
 // only ever emits info, so its decision is baked once into a no-op when off.
-func (s sarin) newWriterLog(w io.Writer) (runtimeLogger, respLogger) {
+func (s sarin) newWriterLog(w io.Writer) (runtimeLogger, respLogger, *logWriter) {
 	// log.Logger serializes writes with its own mutex, so concurrent workers
 	// won't interleave lines.
-	logger := log.New(w, "", 0)
+	out := &logWriter{w: w}
+	logger := log.New(out, "", 0)
 
 	sendLog := gateSendLog(s.logInfo, s.logError, func(level runtimeLogLevel, text string) {
-		logger.Println(formatRuntimeLogLine(time.Now(), level, text))
+		logger.Println(formatRuntimeLogLine(time.Now(), level, helpers.SingleLine(text)))
 	})
 
 	var sendRespLog respLogger = noopRespLog
@@ -428,14 +442,34 @@ func (s sarin) newWriterLog(w io.Writer) (runtimeLogger, respLogger) {
 		}
 	}
 
-	return sendLog, sendRespLog
+	return sendLog, sendRespLog, out
+}
+
+// logWriter saves the first failed write and skips all writes after it.
+// The logger never calls Write from two goroutines at once, so err needs no lock.
+type logWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (lw *logWriter) Write(p []byte) (int, error) {
+	if lw.err != nil {
+		return len(p), nil
+	}
+
+	n, err := lw.w.Write(p)
+	if err != nil {
+		lw.err = err
+	}
+
+	return n, err
 }
 
 // newChannelLog builds the loggers that feed the TUI log box through ch, with the
 // same gating as newWriterLog.
 func (s sarin) newChannelLog(ch chan<- runtimeLog) (runtimeLogger, respLogger) {
 	sendLog := gateSendLog(s.logInfo, s.logError, func(level runtimeLogLevel, text string) {
-		ch <- runtimeLog{timestamp: time.Now(), level: level, text: text}
+		ch <- runtimeLog{timestamp: time.Now(), level: level, text: helpers.SingleLine(text)}
 	})
 
 	var sendRespLog respLogger = noopRespLog
@@ -448,10 +482,69 @@ func (s sarin) newChannelLog(ch chan<- runtimeLog) (runtimeLogger, respLogger) {
 	return sendLog, sendRespLog
 }
 
-func (s sarin) startWorkers(wg *sync.WaitGroup, jobs *jobSource, counter *atomic.Uint64, sendLog runtimeLogger, sendRespLog respLogger) {
-	for range max(s.workers, 1) {
+// startWorkers starts one worker per transformer, or s.workers workers when there are no scripts.
+func (s sarin) startWorkers(wg *sync.WaitGroup, transformers []*script.Transformer, jobs *jobSource, counter *atomic.Uint64, sendLog runtimeLogger, sendRespLog respLogger) {
+	for i := range s.workers {
+		var transformer *script.Transformer
+		if transformers != nil {
+			transformer = transformers[i]
+		}
 		wg.Go(func() {
-			s.Worker(jobs, counter, sendLog, sendRespLog)
+			s.Worker(transformer, jobs, counter, sendLog, sendRespLog)
 		})
 	}
+}
+
+// newTransformers creates one script transformer per worker in parallel, nil without scripts.
+// Each runs the scripts' top-level code, which can fail even though validation passed.
+// It can return the following errors:
+//   - script.ChainError, the first worker's
+//   - context.Canceled, when the run is stopped during the setup
+func (s sarin) newTransformers() ([]*script.Transformer, error) {
+	if s.scriptChain.IsEmpty() {
+		return nil, nil
+	}
+
+	transformers := make([]*script.Transformer, s.workers)
+	// One goroutine per CPU takes builds one at a time, so a stop or a failure skips the ones not started yet.
+	var (
+		wg       sync.WaitGroup
+		next     atomic.Int64
+		failed   atomic.Bool
+		firstErr error
+		errOnce  sync.Once
+	)
+	for range min(runtime.GOMAXPROCS(0), len(transformers)) {
+		wg.Go(func() {
+			for !failed.Load() && s.jobsCtx.Err() == nil {
+				i := int(next.Add(1) - 1)
+				if i >= len(transformers) {
+					return
+				}
+				transformer, err := s.scriptChain.NewTransformer()
+				if err != nil {
+					// Every worker runs the same scripts, so the first error says it all.
+					errOnce.Do(func() { firstErr = err })
+					failed.Store(true)
+					return
+				}
+				transformers[i] = transformer
+			}
+		})
+	}
+	wg.Wait()
+
+	err := firstErr
+	if err == nil {
+		err = s.jobsCtx.Err()
+	}
+	if err != nil {
+		for _, transformer := range transformers {
+			if transformer != nil {
+				transformer.Close()
+			}
+		}
+		return nil, err
+	}
+	return transformers, nil
 }

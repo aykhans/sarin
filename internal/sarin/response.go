@@ -1,6 +1,7 @@
 package sarin
 
 import (
+	"bytes"
 	"encoding/json"
 	"math/big"
 	"os"
@@ -123,7 +124,8 @@ func (data *SarinResponseData) Add(responseKey string, responseTime time.Duratio
 	}
 }
 
-func (data *SarinResponseData) PrintTable() {
+// PrintTable writes the stats as a table to stdout.
+func (data *SarinResponseData) PrintTable() error {
 	data.Lock()
 	defer data.Unlock()
 
@@ -175,31 +177,36 @@ func (data *SarinResponseData) PrintTable() {
 			return cellStyle
 		})
 
-	lipgloss.Println(tbl)
+	_, err := lipgloss.Println(tbl)
+	return err
 }
 
-func (data *SarinResponseData) PrintJSON() {
+// PrintJSON writes the stats as indented JSON to stdout.
+func (data *SarinResponseData) PrintJSON() error {
 	data.Lock()
 	defer data.Unlock()
 
 	output := data.prepareOutputData()
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(output); err != nil {
-		panic(err)
-	}
+	return encoder.Encode(output)
 }
 
-func (data *SarinResponseData) PrintYAML() {
+// PrintYAML writes the stats as YAML to stdout.
+func (data *SarinResponseData) PrintYAML() error {
 	data.Lock()
 	defer data.Unlock()
 
 	output := data.prepareOutputData()
-	encoder := yaml.NewEncoder(os.Stdout)
+	// Writing to stdout directly would add go-yaml text to write errors, so encode in memory first.
+	var buf bytes.Buffer
+	encoder := yaml.NewEncoder(&buf)
 	encoder.SetIndent(2)
 	if err := encoder.Encode(output); err != nil {
-		panic(err)
+		return err
 	}
+	_, err := os.Stdout.Write(buf.Bytes())
+	return err
 }
 
 type responseStat struct {

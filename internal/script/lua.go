@@ -1,10 +1,11 @@
 package script
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	lua "github.com/yuin/gopher-lua"
-	"go.aykhans.me/sarin/internal/types"
 )
 
 // LuaEngine implements the Engine interface using gopher-lua.
@@ -26,8 +27,7 @@ type LuaEngine struct {
 //	end
 //
 // It can return the following errors:
-//   - types.ErrScriptTransformMissing
-//   - types.ScriptExecutionError
+//   - errTransformMissing
 func NewLuaEngine(scriptContent string) (*LuaEngine, error) {
 	L := lua.NewState()
 	engine := &LuaEngine{state: L}
@@ -39,14 +39,14 @@ func NewLuaEngine(scriptContent string) (*LuaEngine, error) {
 	// Execute the script to define the transform function
 	if err := L.DoString(scriptContent); err != nil {
 		L.Close()
-		return nil, types.NewScriptExecutionError("Lua", err)
+		return nil, fmt.Errorf("Lua script error: %w", luaError(err)) //nolint:staticcheck // Lua is a proper noun
 	}
 
 	// Get the transform function
 	transform := L.GetGlobal("transform")
 	if transform.Type() != lua.LTFunction {
 		L.Close()
-		return nil, types.ErrScriptTransformMissing
+		return nil, errTransformMissing
 	}
 	engine.transform = transform.(*lua.LFunction)
 
@@ -59,8 +59,6 @@ func (e *LuaEngine) SetHTTPDoer(doer HTTPDoer) {
 }
 
 // Transform executes the Lua transform function with the given request data.
-// It can return the following errors:
-//   - types.ScriptExecutionError
 func (e *LuaEngine) Transform(req *RequestData) error {
 	e.http.active = true
 	defer func() { e.http.active = false }()
@@ -72,7 +70,7 @@ func (e *LuaEngine) Transform(req *RequestData) error {
 	e.state.Push(e.transform)
 	e.state.Push(reqTable)
 	if err := e.state.PCall(1, 1, nil); err != nil {
-		return types.NewScriptExecutionError("Lua", err)
+		return fmt.Errorf("Lua script error: %w", luaError(err)) //nolint:staticcheck // Lua is a proper noun
 	}
 
 	// Get the result
@@ -80,7 +78,7 @@ func (e *LuaEngine) Transform(req *RequestData) error {
 	e.state.Pop(1)
 
 	if result.Type() != lua.LTTable {
-		return types.NewScriptExecutionError("Lua", fmt.Errorf("transform function must return a table, got %s", result.Type()))
+		return fmt.Errorf("Lua script error: transform function must return a table, got %s", result.Type()) //nolint:staticcheck // Lua is a proper noun
 	}
 
 	// Update RequestData from the returned table
@@ -197,4 +195,13 @@ func luaScalarString(v lua.LValue) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// luaError keeps only the Lua error value, without the stack traceback gopher-lua appends, so the error fits on one line.
+func luaError(err error) error {
+	apiErr, ok := errors.AsType[*lua.ApiError](err)
+	if !ok {
+		return err
+	}
+	return errors.New(strings.TrimSpace(apiErr.Object.String()))
 }

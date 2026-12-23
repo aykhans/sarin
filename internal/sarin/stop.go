@@ -25,6 +25,7 @@ const (
 // The first Stop drains the run, the second exits at once.
 type StopController struct {
 	count       atomic.Int32
+	signal      atomic.Int64 // first signal received, 0 for none
 	cancel      func()
 	mu          sync.Mutex
 	program     *tea.Program
@@ -64,12 +65,24 @@ func (s *StopController) ListenSignals() {
 	sigChan := make(chan os.Signal, 4)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	for sig := range sigChan {
+		if number, ok := sig.(syscall.Signal); ok {
+			s.signal.CompareAndSwap(0, int64(number))
+		}
 		if sig == syscall.SIGTERM {
 			s.stopGracefully()
 			continue
 		}
 		s.Stop()
 	}
+}
+
+// SignalExitStatus returns 128 + the signal number, e.g. 130 for Ctrl+C (SIGINT) and 143 for SIGTERM.
+// If no signal was received, it returns 130.
+func (s *StopController) SignalExitStatus() int {
+	if number := s.signal.Load(); number > 0 {
+		return 128 + int(number)
+	}
+	return 128 + int(syscall.SIGINT)
 }
 
 // Stopping reports whether a stop has been requested.

@@ -2,14 +2,12 @@ package script
 
 import (
 	"context"
-	"io"
-	"net/http"
+	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"go.aykhans.me/sarin/internal/types"
+	"go.aykhans.me/sarin/internal/helpers"
 )
 
 // RequestData represents the request data passed to scripts for transformation.
@@ -59,12 +57,14 @@ type Source struct {
 //   - File reference: "@/path/to/file" or "@./relative/path"
 //   - URL reference: "@http://..." or "@https://..."
 //
+// A read error names the file or URL itself, as os and net/http errors do.
 // It can return the following errors:
-//   - types.ErrScriptEmpty
-//   - types.ScriptLoadError
+//   - ErrEmpty
+//   - *fs.PathError
+//   - *url.Error
 func LoadSource(ctx context.Context, source string, engineType EngineType) (*Source, error) {
 	if source == "" {
-		return nil, types.ErrScriptEmpty
+		return nil, ErrEmpty
 	}
 
 	var content string
@@ -83,7 +83,7 @@ func LoadSource(ctx context.Context, source string, engineType EngineType) (*Sou
 			content, err = readFile(ref)
 		}
 		if err != nil {
-			return nil, types.NewScriptLoadError(ref, err)
+			return nil, err
 		}
 	default:
 		// Inline script
@@ -96,47 +96,22 @@ func LoadSource(ctx context.Context, source string, engineType EngineType) (*Sou
 	}, nil
 }
 
-// LoadSources loads multiple script sources.
+// Validate checks the script's syntax and its transform function by compiling it once.
 // It can return the following errors:
-//   - types.ErrScriptEmpty
-//   - types.ScriptLoadError
-func LoadSources(ctx context.Context, sources []string, engineType EngineType) ([]*Source, error) {
-	loaded := make([]*Source, 0, len(sources))
-	for _, src := range sources {
-		source, err := LoadSource(ctx, src, engineType)
-		if err != nil {
-			return nil, err
-		}
-		loaded = append(loaded, source)
-	}
-	return loaded, nil
-}
-
-// ValidateScript validates a script source by loading it and checking syntax.
-// It loads the script (from file/URL/inline), parses it, and verifies
-// that a 'transform' function is defined.
-// It can return the following errors:
-//   - types.ErrScriptEmpty
-//   - types.ErrScriptTransformMissing
-//   - types.ScriptLoadError
-//   - types.ScriptExecutionError
-//   - types.ScriptUnknownEngineError
-func ValidateScript(ctx context.Context, source string, engineType EngineType) error {
-	// Load the script source
-	src, err := LoadSource(ctx, source, engineType)
-	if err != nil {
-		return err
-	}
-
-	// Creating an engine validates the syntax and the transform function
-	var engine Engine
-	switch engineType {
+//   - errTransformMissing
+//   - errTransformAsync
+func (s *Source) Validate() error {
+	var (
+		engine Engine
+		err    error
+	)
+	switch s.EngineType {
 	case EngineTypeLua:
-		engine, err = NewLuaEngine(src.Content)
+		engine, err = NewLuaEngine(s.Content)
 	case EngineTypeJavaScript:
-		engine, err = NewJsEngine(src.Content)
+		engine, err = NewJsEngine(s.Content)
 	default:
-		return types.NewScriptUnknownEngineError(string(engineType))
+		return fmt.Errorf("unknown engine type: %s", string(s.EngineType))
 	}
 
 	if err != nil {
@@ -150,59 +125,20 @@ func ValidateScript(ctx context.Context, source string, engineType EngineType) e
 
 // fetchURL downloads content from an HTTP/HTTPS URL.
 // It can return the following errors:
-//   - types.HTTPFetchError
-//   - types.HTTPStatusError
-func fetchURL(ctx context.Context, url string) (string, error) {
+//   - *url.Error
+func fetchURL(ctx context.Context, rawURL string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return "", types.NewHTTPFetchError(url, err)
-	}
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", types.NewHTTPFetchError(url, err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
-
-	if resp.StatusCode != http.StatusOK {
-		return "", types.NewHTTPStatusError(url, resp.StatusCode, resp.Status)
-	}
-
-	// A declared size above the limit is refused before anything is read.
-	if resp.ContentLength > types.RemoteFetchLimit {
-		return "", types.NewHTTPFetchError(url, types.ErrRemoteFileTooLarge)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, types.RemoteFetchLimit+1))
-	if err != nil {
-		return "", types.NewHTTPFetchError(url, err)
-	}
-	if len(data) > types.RemoteFetchLimit {
-		return "", types.NewHTTPFetchError(url, types.ErrRemoteFileTooLarge)
-	}
-
-	return string(data), nil
+	data, err := helpers.FetchURL(ctx, rawURL)
+	return string(data), err
 }
 
-// readFile reads content from a local file.
+// readFile reads content from a local file, relative paths from the working directory.
+// The error keeps the path as the user wrote it.
 // It can return the following errors:
-//   - types.FileReadError
+//   - *fs.PathError
 func readFile(path string) (string, error) {
-	if !filepath.IsAbs(path) {
-		pwd, err := os.Getwd()
-		if err != nil {
-			return "", types.NewFileReadError(path, err)
-		}
-		path = filepath.Join(pwd, path)
-	}
-
 	data, err := os.ReadFile(path) //nolint:gosec
-	if err != nil {
-		return "", types.NewFileReadError(path, err)
-	}
-
-	return string(data), nil
+	return string(data), err
 }

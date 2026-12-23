@@ -5,13 +5,13 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"time"
 
 	"github.com/valyala/fasthttp"
 	"go.aykhans.me/sarin/internal/script"
-	"go.aykhans.me/sarin/internal/types"
 )
 
 // scriptHTTPDefaultTimeout is the default timeout for script requests.
@@ -29,8 +29,6 @@ type scriptHTTPClient struct {
 var _ script.HTTPDoer = (*scriptHTTPClient)(nil)
 
 // newScriptHTTPClients creates one client per proxy, in the same order as NewHostClients.
-// It can return the following errors:
-//   - types.ProxyDialError
 func newScriptHTTPClients(ctx context.Context, proxies []url.URL, maxConns uint, maxResponseBody uint64) ([]*scriptHTTPClient, error) {
 	if len(proxies) == 0 {
 		return []*scriptHTTPClient{newScriptHTTPClient(ctx, dialer.DialTimeout, scriptHTTPDefaultTimeout, maxConns, maxResponseBody)}, nil
@@ -40,7 +38,7 @@ func newScriptHTTPClients(ctx context.Context, proxies []url.URL, maxConns uint,
 	for _, proxy := range proxies {
 		dial, err := NewProxyDialFuncWithTimeout(ctx, &proxy)
 		if err != nil {
-			return nil, types.NewProxyDialError(proxy.String(), err)
+			return nil, fmt.Errorf("proxy %q: %w", proxy.String(), err)
 		}
 		clients = append(clients, newScriptHTTPClient(ctx, dial, scriptHTTPDefaultTimeout, maxConns, maxResponseBody))
 	}
@@ -103,19 +101,17 @@ func dialWithDeadline(dial fasthttp.DialFuncWithTimeout) fasthttp.DialFuncWithTi
 }
 
 // Do sends the request. With maxRedirects the timeout applies to each hop.
-// It can return the following errors:
-//   - types.ScriptHTTPRequestError
 func (c *scriptHTTPClient) Do(r *script.HTTPRequest) (*script.HTTPResponse, error) {
 	if err := c.ctx.Err(); err != nil {
-		return nil, types.NewScriptHTTPRequestError(r.Method, r.URL, err)
+		return nil, fmt.Errorf("http %s %s: %w", r.Method, r.URL, err)
 	}
 
 	parsedURL, err := url.Parse(r.URL)
 	if err != nil {
-		return nil, types.NewScriptHTTPRequestError(r.Method, r.URL, err)
+		return nil, fmt.Errorf("http %s %s: %w", r.Method, r.URL, err)
 	}
 	if (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-		return nil, types.NewScriptHTTPRequestError(r.Method, r.URL, types.ErrScriptHTTPURLInvalid)
+		return nil, fmt.Errorf("http %s %s: %w", r.Method, r.URL, errScriptHTTPURLInvalid)
 	}
 
 	req := fasthttp.AcquireRequest()
@@ -164,14 +160,14 @@ func (c *scriptHTTPClient) Do(r *script.HTTPRequest) (*script.HTTPResponse, erro
 	}
 	if err != nil {
 		if errors.Is(err, fasthttp.ErrBodyTooLarge) {
-			err = types.ErrResponseBodyTooLarge
+			err = errResponseBodyTooLarge
 		}
-		return nil, types.NewScriptHTTPRequestError(r.Method, r.URL, err)
+		return nil, fmt.Errorf("http %s %s: %w", r.Method, r.URL, err)
 	}
 
 	body, err := decodeResponseBody(resp, c.maxResponseBody)
 	if err != nil {
-		return nil, types.NewScriptHTTPRequestError(r.Method, r.URL, err)
+		return nil, fmt.Errorf("http %s %s: %w", r.Method, r.URL, err)
 	}
 
 	return &script.HTTPResponse{
@@ -197,7 +193,7 @@ func decodeResponseBody(resp *fasthttp.Response, maxResponseBody int) ([]byte, e
 	}
 	if err != nil {
 		if errors.Is(err, fasthttp.ErrBodyTooLarge) {
-			err = types.ErrResponseBodyTooLarge
+			err = errResponseBodyTooLarge
 		}
 		return nil, err
 	}

@@ -7,7 +7,6 @@ import (
 	"strconv"
 
 	"github.com/dop251/goja"
-	"go.aykhans.me/sarin/internal/types"
 )
 
 // JsEngine implements the Engine interface using goja (JavaScript).
@@ -35,37 +34,37 @@ var promiseType = reflect.TypeFor[*goja.Promise]()
 //	}
 //
 // It can return the following errors:
-//   - types.ErrScriptTransformMissing
-//   - types.ScriptExecutionError
+//   - errTransformMissing
+//   - errTransformAsync
 func NewJsEngine(scriptContent string) (*JsEngine, error) {
 	vm := goja.New()
 	engine := &JsEngine{runtime: vm}
 
 	// Register the globals before running the script so its functions can use them
 	if err := engine.registerHTTP(); err != nil {
-		return nil, types.NewScriptExecutionError("JavaScript", err)
+		return nil, fmt.Errorf("JavaScript script error: %w", err)
 	}
 
 	// Execute the script to define the transform function
 	if _, err := vm.RunString(scriptContent); err != nil {
-		return nil, types.NewScriptExecutionError("JavaScript", engine.exceptionError(err))
+		return nil, fmt.Errorf("JavaScript script error: %w", engine.exceptionError(err))
 	}
 
 	// Get the transform function
 	transformVal := vm.Get("transform")
 	if transformVal == nil || goja.IsUndefined(transformVal) || goja.IsNull(transformVal) {
-		return nil, types.ErrScriptTransformMissing
+		return nil, errTransformMissing
 	}
 
 	transform, ok := goja.AssertFunction(transformVal)
 	if !ok {
-		return nil, types.NewScriptExecutionError("JavaScript", errors.New("'transform' must be a function"))
+		return nil, errors.New("JavaScript script error: 'transform' must be a function")
 	}
 
 	// A generator returns an iterator, which is an ordinary object to Go, so the
 	// call cannot tell it apart and the declaration is the only thing left to read.
 	if isGeneratorFunction(vm, transformVal) {
-		return nil, types.ErrScriptTransformAsync
+		return nil, errTransformAsync
 	}
 
 	engine.transform = transform
@@ -80,7 +79,8 @@ func (e *JsEngine) SetHTTPDoer(doer HTTPDoer) {
 
 // Transform executes the JavaScript transform function with the given request data.
 // It can return the following errors:
-//   - types.ScriptExecutionError
+//   - errTransformAsync
+//   - errTransformReturnObject, wrapped
 func (e *JsEngine) Transform(req *RequestData) error {
 	e.http.active = true
 	defer func() { e.http.active = false }()
@@ -91,19 +91,19 @@ func (e *JsEngine) Transform(req *RequestData) error {
 	// Call transform(req)
 	result, err := e.transform(goja.Undefined(), reqObj)
 	if err != nil {
-		return types.NewScriptExecutionError("JavaScript", e.exceptionError(err))
+		return fmt.Errorf("JavaScript script error: %w", e.exceptionError(err))
 	}
 
 	// An async or generator transform returns a promise nothing ever awaits, and a promise
 	// carries none of the request fields, so the request would go out untransformed.
 	// ExportType reads the type alone, while Export would run every getter on the result.
 	if result.ExportType() == promiseType {
-		return types.ErrScriptTransformAsync
+		return errTransformAsync
 	}
 
 	// Update RequestData from the returned object
 	if err := e.objectToRequestData(result, req); err != nil {
-		return types.NewScriptExecutionError("JavaScript", err)
+		return fmt.Errorf("JavaScript script error: %w", err)
 	}
 
 	return nil
@@ -153,12 +153,12 @@ func (e *JsEngine) requestDataToObject(req *RequestData) goja.Value {
 // objectToRequestData updates RequestData from a JavaScript object.
 func (e *JsEngine) objectToRequestData(val goja.Value, req *RequestData) error {
 	if val == nil || goja.IsUndefined(val) || goja.IsNull(val) {
-		return types.ErrScriptTransformReturnObject
+		return errTransformReturnObject
 	}
 
 	obj := val.ToObject(e.runtime)
 	if obj == nil {
-		return types.ErrScriptTransformReturnObject
+		return errTransformReturnObject
 	}
 
 	// Reading a field runs the script's own getters and toString, which throw as a Go

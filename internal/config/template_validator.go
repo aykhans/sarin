@@ -9,189 +9,53 @@ import (
 )
 
 // It can return the following errors:
-//   - types.TemplateParseError
+//   - the text/template parse error
 func validateTemplateString(value string, funcMap template.FuncMap) error {
 	if value == "" {
 		return nil
 	}
 
 	_, err := template.New("").Funcs(funcMap).Parse(value)
-	if err != nil {
-		return types.NewTemplateParseError(err)
-	}
-
-	return nil
+	return err
 }
 
-func validateTemplateMethods(methods []string, funcMap template.FuncMap) []types.FieldValidationError {
-	var validationErrors []types.FieldValidationError
-
-	for i, method := range methods {
-		if err := validateTemplateString(method, funcMap); err != nil {
-			validationErrors = append(
-				validationErrors,
-				types.NewFieldValidationError(
-					fmt.Sprintf("Method[%d]", i),
-					method,
-					err,
-				),
-			)
-		}
-	}
-
-	return validationErrors
-}
-
-func validateTemplateParams(params types.Params, funcMap template.FuncMap) []types.FieldValidationError {
-	var validationErrors []types.FieldValidationError
-
-	for paramIndex, param := range params {
-		// Validate param key
-		if err := validateTemplateString(param.Key, funcMap); err != nil {
-			validationErrors = append(
-				validationErrors,
-				types.NewFieldValidationError(
-					fmt.Sprintf("Param[%d].Key", paramIndex),
-					param.Key,
-					err,
-				),
-			)
-		}
-
-		// Validate param values
-		for valueIndex, value := range param.Value {
-			if err := validateTemplateString(value, funcMap); err != nil {
-				validationErrors = append(
-					validationErrors,
-					types.NewFieldValidationError(
-						fmt.Sprintf("Param[%d].Value[%d]", paramIndex, valueIndex),
-						value,
-						err,
-					),
-				)
-			}
-		}
-	}
-
-	return validationErrors
-}
-
-func validateTemplateHeaders(headers types.Headers, funcMap template.FuncMap) []types.FieldValidationError {
-	var validationErrors []types.FieldValidationError
-
-	for headerIndex, header := range headers {
-		// Validate header key
-		if err := validateTemplateString(header.Key, funcMap); err != nil {
-			validationErrors = append(
-				validationErrors,
-				types.NewFieldValidationError(
-					fmt.Sprintf("Header[%d].Key", headerIndex),
-					header.Key,
-					err,
-				),
-			)
-		}
-
-		// Validate header values
-		for valueIndex, value := range header.Value {
-			if err := validateTemplateString(value, funcMap); err != nil {
-				validationErrors = append(
-					validationErrors,
-					types.NewFieldValidationError(
-						fmt.Sprintf("Header[%d].Value[%d]", headerIndex, valueIndex),
-						value,
-						err,
-					),
-				)
-			}
-		}
-	}
-
-	return validationErrors
-}
-
-func validateTemplateCookies(cookies types.Cookies, funcMap template.FuncMap) []types.FieldValidationError {
-	var validationErrors []types.FieldValidationError
-
-	for cookieIndex, cookie := range cookies {
-		// Validate cookie key
-		if err := validateTemplateString(cookie.Key, funcMap); err != nil {
-			validationErrors = append(
-				validationErrors,
-				types.NewFieldValidationError(
-					fmt.Sprintf("Cookie[%d].Key", cookieIndex),
-					cookie.Key,
-					err,
-				),
-			)
-		}
-
-		// Validate cookie values
-		for valueIndex, value := range cookie.Value {
-			if err := validateTemplateString(value, funcMap); err != nil {
-				validationErrors = append(
-					validationErrors,
-					types.NewFieldValidationError(
-						fmt.Sprintf("Cookie[%d].Value[%d]", cookieIndex, valueIndex),
-						value,
-						err,
-					),
-				)
-			}
-		}
-	}
-
-	return validationErrors
-}
-
-func validateTemplateBodies(bodies []string, funcMap template.FuncMap) []types.FieldValidationError {
-	var validationErrors []types.FieldValidationError
-
-	for i, body := range bodies {
-		if err := validateTemplateString(body, funcMap); err != nil {
-			validationErrors = append(
-				validationErrors,
-				types.NewFieldValidationError(
-					fmt.Sprintf("Body[%d]", i),
-					body,
-					err,
-				),
-			)
-		}
-	}
-
-	return validationErrors
-}
-
-func validateTemplateValues(values []string, funcMap template.FuncMap) []types.FieldValidationError {
-	var validationErrors []types.FieldValidationError
+// validateTemplateList checks each value of a list field such as body[1].
+func validateTemplateList(field string, values []string, funcMap template.FuncMap) []error {
+	var errs []error
 
 	for i, value := range values {
 		if err := validateTemplateString(value, funcMap); err != nil {
-			validationErrors = append(
-				validationErrors,
-				types.NewFieldValidationError(
-					fmt.Sprintf("Values[%d]", i),
-					value,
-					err,
-				),
-			)
+			errs = append(errs, fieldError(fmt.Sprintf("%s[%d]", field, i), value, err))
 		}
 	}
 
-	return validationErrors
+	return errs
 }
 
-func validateTemplateURLPath(urlPath string, funcMap template.FuncMap) []types.FieldValidationError {
-	if err := validateTemplateString(urlPath, funcMap); err != nil {
-		return []types.FieldValidationError{
-			types.NewFieldValidationError("URL.Path", urlPath, err),
+// validateTemplateKeyValues checks the keys and values of a field such as headers[0].value[1].
+func validateTemplateKeyValues[T types.Param | types.Header | types.Cookie](field string, items []T, funcMap template.FuncMap) []error {
+	var errs []error
+
+	for itemIndex, item := range items {
+		keyValue := types.KeyValue[string, []string](item)
+
+		if err := validateTemplateString(keyValue.Key, funcMap); err != nil {
+			errs = append(errs, fieldError(fmt.Sprintf("%s[%d].key", field, itemIndex), keyValue.Key, err))
+		}
+
+		for valueIndex, value := range keyValue.Value {
+			if err := validateTemplateString(value, funcMap); err != nil {
+				errs = append(errs, fieldError(fmt.Sprintf("%s[%d].value[%d]", field, itemIndex, valueIndex), value, err))
+			}
 		}
 	}
-	return nil
+
+	return errs
 }
 
-func ValidateTemplates(config *Config) []types.FieldValidationError {
+// ValidateTemplates parses every templated field, named by its YAML key.
+// It returns one fieldError per template that does not parse.
+func ValidateTemplates(config *Config) []error {
 	// Create template function map using the same functions as sarin package
 	// fileCache is nil because templates are only parsed here, not executed
 	randSource := sarin.NewDefaultRandSource()
@@ -200,30 +64,21 @@ func ValidateTemplates(config *Config) []types.FieldValidationError {
 	bodyFuncMapData := &sarin.BodyTemplateFuncMapData{}
 	bodyFuncMap := sarin.NewDefaultBodyTemplateFuncMap(randSource, bodyFuncMapData, nil)
 
-	var allErrors []types.FieldValidationError
+	var errs []error
 
-	// Validate URL path
 	if config.URL != nil {
-		allErrors = append(allErrors, validateTemplateURLPath(config.URL.Path, funcMap)...)
+		if err := validateTemplateString(config.URL.Path, funcMap); err != nil {
+			// The path is quoted raw, since URL.String would escape the braces.
+			errs = append(errs, fieldError("url", config.URL.Path, err))
+		}
 	}
 
-	// Validate methods
-	allErrors = append(allErrors, validateTemplateMethods(config.Methods, funcMap)...)
+	errs = append(errs, validateTemplateList("method", config.Methods, funcMap)...)
+	errs = append(errs, validateTemplateKeyValues("params", config.Params, funcMap)...)
+	errs = append(errs, validateTemplateKeyValues("headers", config.Headers, funcMap)...)
+	errs = append(errs, validateTemplateKeyValues("cookies", config.Cookies, funcMap)...)
+	errs = append(errs, validateTemplateList("body", config.Bodies, bodyFuncMap)...)
+	errs = append(errs, validateTemplateList("values", config.Values, funcMap)...)
 
-	// Validate params
-	allErrors = append(allErrors, validateTemplateParams(config.Params, funcMap)...)
-
-	// Validate headers
-	allErrors = append(allErrors, validateTemplateHeaders(config.Headers, funcMap)...)
-
-	// Validate cookies
-	allErrors = append(allErrors, validateTemplateCookies(config.Cookies, funcMap)...)
-
-	// Validate bodies
-	allErrors = append(allErrors, validateTemplateBodies(config.Bodies, bodyFuncMap)...)
-
-	// Validate values
-	allErrors = append(allErrors, validateTemplateValues(config.Values, funcMap)...)
-
-	return allErrors
+	return errs
 }

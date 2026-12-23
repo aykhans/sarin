@@ -2,19 +2,20 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"go.aykhans.me/sarin/internal/helpers"
 	"go.aykhans.me/sarin/internal/types"
 	"go.yaml.in/yaml/v4"
 )
@@ -30,23 +31,25 @@ func NewConfigFileParser(configFile types.ConfigFile) *ConfigFileParser {
 }
 
 // Parse parses config file arguments into a Config object.
+// A read error names the file itself, as os and net/http errors do.
 // It can return the following errors:
-// - types.ConfigFileReadError
-// - types.UnmarshalError
-// - types.FieldParseErrors
+// - *fs.PathError
+// - *url.Error
+// - types.FileError values joined with errors.Join, for problems in the content
 func (parser ConfigFileParser) Parse() (*Config, error) {
 	return parser.ParseContext(context.Background())
 }
 
 // ParseContext is Parse with a parent context for remote fetches.
-// It can return the same errors as Parse.
+// It can return the following errors:
+//   - the errors of Parse
 func (parser ConfigFileParser) ParseContext(parent context.Context) (*Config, error) {
 	ctx, cancel := context.WithTimeout(parent, time.Second*30)
 	defer cancel()
 
 	configFileData, err := fetchFile(ctx, parser.configFile.Path())
 	if err != nil {
-		return nil, types.NewConfigFileReadError(err)
+		return nil, err
 	}
 
 	switch parser.configFile.Type() {
@@ -59,72 +62,78 @@ func (parser ConfigFileParser) ParseContext(parent context.Context) (*Config, er
 
 // fetchFile retrieves file contents from a local path or HTTP/HTTPS URL.
 // It can return the following errors:
-//   - types.FileReadError
-//   - types.HTTPFetchError
-//   - types.HTTPStatusError
+//   - *fs.PathError
+//   - *url.Error
 func fetchFile(ctx context.Context, src string) ([]byte, error) {
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
-		return fetchHTTP(ctx, src)
+		return helpers.FetchURL(ctx, src)
 	}
 	return fetchLocal(src)
 }
 
-// fetchHTTP downloads file contents from an HTTP/HTTPS URL.
+// fetchLocal reads file contents from the local filesystem, relative paths from the working directory.
+// The error keeps the path as the user wrote it.
 // It can return the following errors:
-//   - types.HTTPFetchError
-//   - types.HTTPStatusError
-func fetchHTTP(ctx context.Context, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, types.NewHTTPFetchError(url, err)
-	}
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, types.NewHTTPFetchError(url, err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, types.NewHTTPStatusError(url, resp.StatusCode, resp.Status)
-	}
-
-	// A declared size above the limit is refused before anything is read.
-	if resp.ContentLength > types.RemoteFetchLimit {
-		return nil, types.NewHTTPFetchError(url, types.ErrRemoteFileTooLarge)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, types.RemoteFetchLimit+1))
-	if err != nil {
-		return nil, types.NewHTTPFetchError(url, err)
-	}
-	if len(data) > types.RemoteFetchLimit {
-		return nil, types.NewHTTPFetchError(url, types.ErrRemoteFileTooLarge)
-	}
-
-	return data, nil
+//   - *fs.PathError
+func fetchLocal(src string) ([]byte, error) {
+	return os.ReadFile(src) //nolint:gosec
 }
 
-// fetchLocal reads file contents from the local filesystem.
-// It resolves relative paths from the current working directory.
-// It can return the following errors:
-//   - types.FileReadError
-func fetchLocal(src string) ([]byte, error) {
-	path := src
-	if !filepath.IsAbs(src) {
-		pwd, err := os.Getwd()
-		if err != nil {
-			return nil, types.NewFileReadError(src, err)
+// urlField parses while decoding, so a bad URL is reported at its line.
+type urlField url.URL
+
+func (field *urlField) UnmarshalYAML(node *yaml.Node) error {
+	// Decoding into a string first lets the yaml package check the value and its tag, as for any text field.
+	var raw string
+	if err := node.Decode(&raw); err != nil {
+		if loadError, ok := errors.AsType[*yaml.LoadError](err); ok {
+			return errors.New(yamlErrorText(loadError))
 		}
-		path = filepath.Join(pwd, src)
+		return err //nolint:wrapcheck
 	}
 
-	data, err := os.ReadFile(path) //nolint:gosec
+	parsed, err := types.ParseURL(raw)
 	if err != nil {
-		return nil, types.NewFileReadError(path, err)
+		return fmt.Errorf("invalid URL %q: %w", raw, err)
 	}
+	*field = urlField(*parsed)
+	return nil
+}
 
-	return data, nil
+// proxiesField keeps each proxy with its line, so ParseYAML can report every bad one where it is.
+// It is a slice, so the yaml package rejects a null-tagged mapping here as it does for the other list fields.
+type proxiesField []proxyEntry
+
+// proxyEntry is one proxy, or the problem decoding it when err is set.
+type proxyEntry struct {
+	value string
+	line  int
+	err   error
+}
+
+// UnmarshalYAML accepts the same shapes as stringOrSliceField and skips null entries, as a []string decode does.
+func (field *proxiesField) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.ScalarNode:
+		*field = proxiesField{{value: node.Value, line: node.Line}}
+		return nil
+	case yaml.SequenceNode:
+		for _, item := range node.Content {
+			var value *string
+			if err := item.Decode(&value); err != nil {
+				for _, problem := range nodeProblems(item, err) {
+					*field = append(*field, proxyEntry{line: problem.line, err: problem.err})
+				}
+				continue
+			}
+			if value != nil {
+				*field = append(*field, proxyEntry{value: *value, line: item.Line})
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("expected a string or a sequence of strings, but got %s", yamlNodeName(node))
+	}
 }
 
 type stringOrSliceField []string
@@ -154,37 +163,80 @@ func (ss *stringOrSliceField) UnmarshalYAML(node *yaml.Node) error {
 //   - Single map: {key1: value1, key2: [value2, value3]}
 //
 // Values can be either a single string or an array of strings.
-type keyValuesField []types.KeyValue[string, []string]
+// A bad entry is kept with its own line, so ParseYAML can report every one.
+// It is a slice, so the yaml package rejects a null-tagged mapping here as it does for the other list fields.
+type keyValuesField []keyValueEntry
+
+// keyValueEntry is one key with its values, or the problem decoding it when err is set.
+type keyValueEntry struct {
+	item types.KeyValue[string, []string]
+	line int
+	err  error
+}
+
+// lineError is a problem found while decoding, at the line of the node that caused it.
+type lineError struct {
+	line int
+	err  error
+}
+
+// nodeProblems turns an error from decoding node into one lineError per yaml problem, at its own line when known.
+func nodeProblems(node *yaml.Node, err error) []lineError {
+	var loadErrors []*yaml.LoadError
+	if collected, ok := errors.AsType[*yaml.LoadErrors](err); ok {
+		loadErrors = collected.Errors
+	} else if loadError, ok := errors.AsType[*yaml.LoadError](err); ok {
+		loadErrors = []*yaml.LoadError{loadError}
+	}
+	if len(loadErrors) == 0 {
+		return []lineError{{node.Line, err}}
+	}
+
+	problems := make([]lineError, len(loadErrors))
+	for i, loadError := range loadErrors {
+		line := loadError.Mark.Line
+		// An alias's error points into its anchor, but the alias line is where the bad value is used.
+		if line == 0 || node.Kind == yaml.AliasNode {
+			line = node.Line
+		}
+		problems[i] = lineError{line, errors.New(yamlErrorText(loadError))}
+	}
+	return problems
+}
 
 func (kv *keyValuesField) UnmarshalYAML(node *yaml.Node) error {
 	switch node.Kind {
 	case yaml.MappingNode:
 		// Handle single map: {key1: value1, key2: [value2]}
-		return kv.unmarshalMapping(node)
+		kv.unmarshalMapping(node)
 	case yaml.SequenceNode:
 		// Handle sequence of maps: [{key1: value1}, {key2: value2}]
 		for _, item := range node.Content {
 			if item.Kind != yaml.MappingNode {
-				return fmt.Errorf("expected a mapping in sequence, but got %s", yamlNodeName(item))
+				kv.addProblem(item, fmt.Errorf("expected a mapping in sequence, but got %s", yamlNodeName(item)))
+				continue
 			}
-			if err := kv.unmarshalMapping(item); err != nil {
-				return err
-			}
+			kv.unmarshalMapping(item)
 		}
-		return nil
 	default:
 		return fmt.Errorf("expected a mapping or sequence of mappings, but got %s", yamlNodeName(node))
 	}
+	return nil
 }
 
-func (kv *keyValuesField) unmarshalMapping(node *yaml.Node) error {
+func (kv *keyValuesField) addProblem(node *yaml.Node, err error) {
+	*kv = append(*kv, keyValueEntry{line: node.Line, err: err})
+}
+
+func (kv *keyValuesField) unmarshalMapping(node *yaml.Node) {
 	// MappingNode content is [key1, value1, key2, value2, ...]
 	for i := 0; i < len(node.Content); i += 2 {
 		keyNode := node.Content[i]
 		valueNode := node.Content[i+1]
 
 		if keyNode.Kind != yaml.ScalarNode {
-			return fmt.Errorf("expected a string key, but got %s", yamlNodeName(keyNode))
+			kv.addProblem(keyNode, fmt.Errorf("expected a string key, but got %s", yamlNodeName(keyNode)))
+			continue
 		}
 
 		key := keyNode.Value
@@ -194,19 +246,25 @@ func (kv *keyValuesField) unmarshalMapping(node *yaml.Node) error {
 		case yaml.ScalarNode:
 			values = []string{valueNode.Value}
 		case yaml.SequenceNode:
+			// An empty list leaves the key no value to send, which the request generator cannot handle.
+			if len(valueNode.Content) == 0 {
+				kv.addProblem(valueNode, fmt.Errorf("expected at least one value for key %q, but got an empty list", key))
+				continue
+			}
 			for _, v := range valueNode.Content {
 				if v.Kind != yaml.ScalarNode {
-					return fmt.Errorf("expected string values in array for key %q, but got %s", key, yamlNodeName(v))
+					kv.addProblem(v, fmt.Errorf("expected string values in array for key %q, but got %s", key, yamlNodeName(v)))
+					continue
 				}
 				values = append(values, v.Value)
 			}
 		default:
-			return fmt.Errorf("expected a string or array of strings for key %q, but got %s", key, yamlNodeName(valueNode))
+			kv.addProblem(valueNode, fmt.Errorf("expected a string or array of strings for key %q, but got %s", key, yamlNodeName(valueNode)))
+			continue
 		}
 
-		*kv = append(*kv, types.KeyValue[string, []string]{Key: key, Value: values})
+		*kv = append(*kv, keyValueEntry{item: types.KeyValue[string, []string]{Key: key, Value: values}})
 	}
-	return nil
 }
 
 type configYAML struct {
@@ -220,13 +278,13 @@ type configYAML struct {
 	Progress        *string            `yaml:"progress"`
 	Output          *string            `yaml:"output"`
 	DryRun          *bool              `yaml:"dryRun"`
-	URL             *string            `yaml:"url"`
+	URL             *urlField          `yaml:"url"`
 	Method          stringOrSliceField `yaml:"method"`
 	Bodies          stringOrSliceField `yaml:"body"`
 	Params          keyValuesField     `yaml:"params"`
 	Headers         keyValuesField     `yaml:"headers"`
 	Cookies         keyValuesField     `yaml:"cookies"`
-	Proxies         stringOrSliceField `yaml:"proxy"`
+	Proxies         proxiesField       `yaml:"proxy"`
 	Values          stringOrSliceField `yaml:"values"`
 	Timeout         *time.Duration     `yaml:"timeout"`
 	MaxResponseBody *byteSize          `yaml:"maxResponseBody"`
@@ -237,37 +295,30 @@ type configYAML struct {
 
 // ParseYAML parses YAML config file arguments into a Config object.
 // It can return the following errors:
-// - types.UnmarshalError
-// - types.FieldParseErrors
+//   - types.FileError values naming the file and line, joined with errors.Join
 func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 	var (
 		config     = &Config{}
 		parsedData = &configYAML{}
+		path       = parser.configFile.Path()
 	)
+
+	// A file that is not valid YAML or holds a second document is reported as only that, nothing in it is decoded.
+	if err := checkSingleDocument(path, data); err != nil {
+		return nil, err
+	}
 
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
+	var fileErrors []types.FileError
 	// The decoder returns a bare io.EOF for an empty file, errors.Is would also match a wrapped one.
 	if err := decoder.Decode(parsedData); err != nil && err != io.EOF { //nolint:errorlint
-		return nil, types.NewUnmarshalError(yamlError(err))
+		// Type errors leave the rest of the file decoded, so the proxy checks below still run.
+		if _, ok := errors.AsType[*yaml.LoadErrors](err); !ok {
+			return nil, joinFileErrors(yamlFileErrors(path, err))
+		}
+		fileErrors = yamlFileErrors(path, err)
 	}
-
-	// Decode reads one document, so anything after the first "---" would be dropped silently.
-	for {
-		var next yaml.Node
-		err := decoder.Decode(&next)
-		if err == io.EOF { //nolint:errorlint
-			break
-		}
-		if err != nil {
-			return nil, types.NewUnmarshalError(yamlError(err))
-		}
-		if !isEmptyDocument(&next) {
-			return nil, types.NewUnmarshalError(types.ErrYAMLMultipleDocuments)
-		}
-	}
-
-	var fieldParseErrors []types.FieldParseError
 
 	config.ShowConfig = parsedData.ShowConfig
 
@@ -292,36 +343,30 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 	}
 
 	config.DryRun = parsedData.DryRun
-
-	if parsedData.URL != nil {
-		urlParsed, err := url.Parse(*parsedData.URL)
-		if err != nil {
-			fieldParseErrors = append(fieldParseErrors, types.NewFieldParseError("url", *parsedData.URL, err))
-		} else {
-			config.URL = urlParsed
-		}
-	}
+	config.URL = (*url.URL)(parsedData.URL)
 
 	config.Methods = append(config.Methods, parsedData.Method...)
 	config.Bodies = append(config.Bodies, parsedData.Bodies...)
-	for _, kv := range parsedData.Params {
+	for _, kv := range keyValueItems(path, parsedData.Params, &fileErrors) {
 		config.Params = append(config.Params, types.Param(kv))
 	}
-	for _, kv := range parsedData.Headers {
+	for _, kv := range keyValueItems(path, parsedData.Headers, &fileErrors) {
 		config.Headers = append(config.Headers, types.Header(kv))
 	}
-	for _, kv := range parsedData.Cookies {
+	for _, kv := range keyValueItems(path, parsedData.Cookies, &fileErrors) {
 		config.Cookies = append(config.Cookies, types.Cookie(kv))
 	}
-
-	for i, proxy := range parsedData.Proxies {
-		err := config.Proxies.Parse(proxy)
-		if err != nil {
-			fieldParseErrors = append(
-				fieldParseErrors,
-				types.NewFieldParseError(fmt.Sprintf("proxy[%d]", i), proxy, err),
-			)
+	for _, proxy := range parsedData.Proxies {
+		if proxy.err != nil {
+			fileErrors = append(fileErrors, types.NewFileError(path, proxy.line, proxy.err))
+			continue
 		}
+		if err := config.Proxies.Parse(proxy.value); err != nil {
+			fileErrors = append(fileErrors, types.NewFileError(path, proxy.line, fmt.Errorf("invalid proxy %q: %w", proxy.value, err)))
+		}
+	}
+	if len(fileErrors) > 0 {
+		return nil, joinFileErrors(fileErrors)
 	}
 
 	config.Values = append(config.Values, parsedData.Values...)
@@ -333,15 +378,46 @@ func (parser ConfigFileParser) ParseYAML(data []byte) (*Config, error) {
 	config.Lua = append(config.Lua, parsedData.Lua...)
 	config.Js = append(config.Js, parsedData.Js...)
 
-	if len(fieldParseErrors) > 0 {
-		return nil, types.NewFieldParseErrors(fieldParseErrors)
-	}
-
 	return config, nil
+}
+
+// keyValueItems returns the decoded items of field and adds a FileError for each bad entry to fileErrors.
+func keyValueItems(path string, field keyValuesField, fileErrors *[]types.FileError) []types.KeyValue[string, []string] {
+	items := make([]types.KeyValue[string, []string], 0, len(field))
+	for _, entry := range field {
+		if entry.err != nil {
+			*fileErrors = append(*fileErrors, types.NewFileError(path, entry.line, entry.err))
+			continue
+		}
+		items = append(items, entry.item)
+	}
+	return items
 }
 
 // configYAMLTypeName is the Go type name the yaml package puts in its messages.
 var configYAMLTypeName = reflect.TypeFor[configYAML]().String()
+
+// checkSingleDocument fails when the file is not valid YAML or holds more than one document, a trailing empty one aside.
+// Decode reads only the first document, so anything after a "---" would be dropped silently.
+// It can return the following errors:
+//   - types.FileError, with errYAMLMultipleDocuments at the line the second document starts
+//   - types.FileError values for a syntax error, joined with errors.Join
+func checkSingleDocument(path string, data []byte) error {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	for index := 0; ; index++ {
+		var document yaml.Node
+		err := decoder.Decode(&document)
+		if err == io.EOF { //nolint:errorlint
+			return nil
+		}
+		if err != nil {
+			return joinFileErrors(yamlFileErrors(path, err))
+		}
+		if index > 0 && !isEmptyDocument(&document) {
+			return types.NewFileError(path, document.Line, errYAMLMultipleDocuments)
+		}
+	}
+}
 
 // isEmptyDocument reports whether a document holds nothing, which a trailing "---" produces.
 // A null tag alone is not enough, since a user can hang it on a mapping that does hold content.
@@ -353,35 +429,44 @@ func isEmptyDocument(node *yaml.Node) bool {
 	return root.Kind == yaml.ScalarNode && root.Tag == "!!null"
 }
 
-// yamlError rewrites yaml decode errors so they read like config file errors.
+// yamlFileErrors turns yaml decode errors into one types.FileError per problem.
 // Errors from building the config arrive collected, everything earlier arrives on its own.
-func yamlError(err error) error {
-	var loadErrors *yaml.LoadErrors
-	if errors.As(err, &loadErrors) && len(loadErrors.Errors) > 0 {
-		var builder strings.Builder
+func yamlFileErrors(path string, err error) []types.FileError {
+	if loadErrors, ok := errors.AsType[*yaml.LoadErrors](err); ok && len(loadErrors.Errors) > 0 {
+		fileErrors := make([]types.FileError, len(loadErrors.Errors))
 		for i, loadError := range loadErrors.Errors {
-			if i > 0 {
-				builder.WriteString("\n")
-			}
-			builder.WriteString(yamlErrorText(loadError))
+			fileErrors[i] = yamlFileError(path, loadError)
 		}
-		return errors.New(builder.String())
+		return fileErrors
 	}
 
 	if loadError, ok := errors.AsType[*yaml.LoadError](err); ok {
-		return errors.New(yamlErrorText(loadError))
+		return []types.FileError{yamlFileError(path, loadError)}
 	}
 
-	return err
+	return []types.FileError{types.NewFileError(path, 0, err)}
 }
 
-// yamlErrorText renders one error as "line 3: while scanning a plain scalar: found a tab character".
+// joinFileErrors joins the errors in line order, so they read top to bottom like the file.
+func joinFileErrors(fileErrors []types.FileError) error {
+	slices.SortStableFunc(fileErrors, func(a, b types.FileError) int { return cmp.Compare(a.Line, b.Line) })
+
+	errs := make([]error, len(fileErrors))
+	for i, fileError := range fileErrors {
+		errs[i] = fileError
+	}
+	return errors.Join(errs...)
+}
+
+// yamlFileError places one error at the line where reading gave up.
+func yamlFileError(path string, loadError *yaml.LoadError) types.FileError {
+	return types.NewFileError(path, loadError.Mark.Line, errors.New(yamlErrorText(loadError)))
+}
+
+// yamlErrorText renders one error as "while scanning a plain scalar: found a tab character".
 // The mark is where reading gave up and the context mark starts the construct that broke.
 func yamlErrorText(loadError *yaml.LoadError) string {
 	var builder strings.Builder
-	if loadError.Mark.Line > 0 {
-		fmt.Fprintf(&builder, "line %d: ", loadError.Mark.Line)
-	}
 	if loadError.ContextMsg != "" {
 		builder.WriteString(loadError.ContextMsg)
 		builder.WriteString(": ")
@@ -398,21 +483,26 @@ func yamlErrorText(loadError *yaml.LoadError) string {
 
 // yamlTypeNames maps the Go types and YAML tags the yaml package prints to words a user knows.
 var yamlTypeNames = map[string]string{
-	"!!str":            "text",
-	"!!int":            "a number",
-	"!!float":          "a number",
-	"!!bool":           "true or false",
-	"!!seq":            "a list",
-	"!!map":            "a mapping",
-	"!!null":           "an empty value",
-	"!!timestamp":      "a date",
-	"!!binary":         "binary data",
-	"string":           "text",
-	"bool":             "true or false",
-	"uint":             "a whole number of 0 or more",
-	"uint64":           "a whole number of 0 or more",
-	"time.Duration":    "a duration such as 10s",
-	configYAMLTypeName: "a mapping of config keys",
+	"!!str":                     "text",
+	"!!int":                     "a number",
+	"!!float":                   "a number",
+	"!!bool":                    "true or false",
+	"!!seq":                     "a list",
+	"!!map":                     "a mapping",
+	"!!null":                    "an empty value",
+	"!!timestamp":               "a date",
+	"!!binary":                  "binary data",
+	"string":                    "text",
+	"bool":                      "true or false",
+	"uint":                      "a whole number of 0 or more",
+	"uint64":                    "a whole number of 0 or more",
+	"time.Duration":             "a duration such as 10s",
+	"config.stringOrSliceField": "a string or a list of strings",
+	"config.proxiesField":       "a string or a list of strings",
+	"config.keyValuesField":     "a mapping or a list of mappings",
+	"config.keyValueEntry":      "a mapping",
+	"config.proxyEntry":         "text",
+	configYAMLTypeName:          "a mapping of config keys",
 }
 
 // yamlNodeName names what a node holds, so an error can say "a list" instead of a kind number.

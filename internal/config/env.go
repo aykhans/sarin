@@ -2,12 +2,11 @@ package config
 
 import (
 	"errors"
-	"net/url"
 	"os"
+	"strconv"
 	"time"
 
 	"go.aykhans.me/sarin/internal/types"
-	utilsParse "go.aykhans.me/utils/parser"
 )
 
 var _ IParser = ConfigENVParser{}
@@ -21,23 +20,27 @@ func NewConfigENVParser(envPrefix string) *ConfigENVParser {
 }
 
 // Parse parses env arguments into a Config object.
-// It can return the following errors:
-// - types.FieldParseErrors
+// It can return the following errors, one per bad variable, joined with errors.Join:
+//   - errExpectedBool
+//   - errExpectedNumber
+//   - errExpectedDuration
+//   - types.ErrByteSizeInvalid
+//   - the errors of types.ParseURL and types.ParseProxy
 func (parser ConfigENVParser) Parse() (*Config, error) {
 	var (
-		config           = &Config{}
-		fieldParseErrors []types.FieldParseError
+		config = &Config{}
+		errs   []error
 	)
 
 	if showConfig := parser.getEnv("SHOW_CONFIG"); showConfig != "" {
-		showConfigParsed, err := utilsParse.ParseString[bool](showConfig)
+		showConfigParsed, err := strconv.ParseBool(showConfig)
 		if err != nil {
-			fieldParseErrors = append(
-				fieldParseErrors,
-				types.NewFieldParseError(
+			errs = append(
+				errs,
+				fieldError(
 					parser.getFullEnvName("SHOW_CONFIG"),
 					showConfig,
-					errors.New("invalid value for boolean, expected 'true' or 'false'"),
+					errExpectedBool,
 				),
 			)
 		} else {
@@ -50,30 +53,30 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	}
 
 	if concurrency := parser.getEnv("CONCURRENCY"); concurrency != "" {
-		concurrencyParsed, err := utilsParse.ParseString[uint](concurrency)
+		concurrencyParsed, err := strconv.ParseUint(concurrency, 10, 0)
 		if err != nil {
-			fieldParseErrors = append(
-				fieldParseErrors,
-				types.NewFieldParseError(
+			errs = append(
+				errs,
+				fieldError(
 					parser.getFullEnvName("CONCURRENCY"),
 					concurrency,
-					errors.New("invalid value for unsigned integer"),
+					errExpectedNumber,
 				),
 			)
 		} else {
-			config.Concurrency = &concurrencyParsed
+			config.Concurrency = new(uint(concurrencyParsed))
 		}
 	}
 
 	if requests := parser.getEnv("REQUESTS"); requests != "" {
-		requestsParsed, err := utilsParse.ParseString[uint64](requests)
+		requestsParsed, err := strconv.ParseUint(requests, 10, 64)
 		if err != nil {
-			fieldParseErrors = append(
-				fieldParseErrors,
-				types.NewFieldParseError(
+			errs = append(
+				errs,
+				fieldError(
 					parser.getFullEnvName("REQUESTS"),
 					requests,
-					errors.New("invalid value for unsigned integer"),
+					errExpectedNumber,
 				),
 			)
 		} else {
@@ -82,14 +85,14 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	}
 
 	if duration := parser.getEnv("DURATION"); duration != "" {
-		durationParsed, err := utilsParse.ParseString[time.Duration](duration)
+		durationParsed, err := time.ParseDuration(duration)
 		if err != nil {
-			fieldParseErrors = append(
-				fieldParseErrors,
-				types.NewFieldParseError(
+			errs = append(
+				errs,
+				fieldError(
 					parser.getFullEnvName("DURATION"),
 					duration,
-					errors.New("invalid value for duration, expected a duration string (e.g., '10s', '1h30m')"),
+					errExpectedDuration,
 				),
 			)
 		} else {
@@ -114,14 +117,14 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	}
 
 	if dryRun := parser.getEnv("DRY_RUN"); dryRun != "" {
-		dryRunParsed, err := utilsParse.ParseString[bool](dryRun)
+		dryRunParsed, err := strconv.ParseBool(dryRun)
 		if err != nil {
-			fieldParseErrors = append(
-				fieldParseErrors,
-				types.NewFieldParseError(
+			errs = append(
+				errs,
+				fieldError(
 					parser.getFullEnvName("DRY_RUN"),
 					dryRun,
-					errors.New("invalid value for boolean, expected 'true' or 'false'"),
+					errExpectedBool,
 				),
 			)
 		} else {
@@ -130,11 +133,11 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	}
 
 	if urlEnv := parser.getEnv("URL"); urlEnv != "" {
-		urlEnvParsed, err := url.Parse(urlEnv)
+		urlEnvParsed, err := types.ParseURL(urlEnv)
 		if err != nil {
-			fieldParseErrors = append(
-				fieldParseErrors,
-				types.NewFieldParseError(parser.getFullEnvName("URL"), urlEnv, err),
+			errs = append(
+				errs,
+				fieldError(parser.getFullEnvName("URL"), urlEnv, err),
 			)
 		} else {
 			config.URL = urlEnvParsed
@@ -164,9 +167,9 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	if proxy := parser.getEnv("PROXY"); proxy != "" {
 		err := config.Proxies.Parse(proxy)
 		if err != nil {
-			fieldParseErrors = append(
-				fieldParseErrors,
-				types.NewFieldParseError(
+			errs = append(
+				errs,
+				fieldError(
 					parser.getFullEnvName("PROXY"),
 					proxy,
 					err,
@@ -180,14 +183,14 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	}
 
 	if timeout := parser.getEnv("TIMEOUT"); timeout != "" {
-		timeoutParsed, err := utilsParse.ParseString[time.Duration](timeout)
+		timeoutParsed, err := time.ParseDuration(timeout)
 		if err != nil {
-			fieldParseErrors = append(
-				fieldParseErrors,
-				types.NewFieldParseError(
+			errs = append(
+				errs,
+				fieldError(
 					parser.getFullEnvName("TIMEOUT"),
 					timeout,
-					errors.New("invalid value for duration, expected a duration string (e.g., '10s', '1h30m')"),
+					errExpectedDuration,
 				),
 			)
 		} else {
@@ -198,9 +201,9 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	if maxResponseBody := parser.getEnv("MAX_RESPONSE_BODY"); maxResponseBody != "" {
 		maxResponseBodyParsed, err := types.ParseByteSize(maxResponseBody)
 		if err != nil {
-			fieldParseErrors = append(
-				fieldParseErrors,
-				types.NewFieldParseError(
+			errs = append(
+				errs,
+				fieldError(
 					parser.getFullEnvName("MAX_RESPONSE_BODY"),
 					maxResponseBody,
 					err,
@@ -212,14 +215,14 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 	}
 
 	if insecure := parser.getEnv("INSECURE"); insecure != "" {
-		insecureParsed, err := utilsParse.ParseString[bool](insecure)
+		insecureParsed, err := strconv.ParseBool(insecure)
 		if err != nil {
-			fieldParseErrors = append(
-				fieldParseErrors,
-				types.NewFieldParseError(
+			errs = append(
+				errs,
+				fieldError(
 					parser.getFullEnvName("INSECURE"),
 					insecure,
-					errors.New("invalid value for boolean, expected 'true' or 'false'"),
+					errExpectedBool,
 				),
 			)
 		} else {
@@ -235,8 +238,8 @@ func (parser ConfigENVParser) Parse() (*Config, error) {
 		config.Js = []string{js}
 	}
 
-	if len(fieldParseErrors) > 0 {
-		return nil, types.NewFieldParseErrors(fieldParseErrors)
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
 	}
 
 	return config, nil

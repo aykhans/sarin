@@ -1,8 +1,7 @@
 package sarin
 
 import (
-	"io"
-	"net/http"
+	"context"
 	"os"
 	"path"
 	"path/filepath"
@@ -10,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"go.aykhans.me/sarin/internal/types"
+	"go.aykhans.me/sarin/internal/helpers"
 )
 
 // CachedFile holds the cached content and metadata of a file.
@@ -20,12 +19,15 @@ type CachedFile struct {
 }
 
 type FileCache struct {
-	cache          sync.Map // map[string]*CachedFile
+	ctx            context.Context //nolint:containedctx
+	cache          sync.Map        // map[string]*CachedFile
 	requestTimeout time.Duration
 }
 
-func NewFileCache(requestTimeout time.Duration) *FileCache {
+// NewFileCache makes a cache whose downloads stop when ctx ends, as on Ctrl+C.
+func NewFileCache(ctx context.Context, requestTimeout time.Duration) *FileCache {
 	return &FileCache{
+		ctx:            ctx,
 		requestTimeout: requestTimeout,
 	}
 }
@@ -33,9 +35,8 @@ func NewFileCache(requestTimeout time.Duration) *FileCache {
 // GetOrLoad retrieves a file from cache or loads it using the provided source.
 // The source can be a local file path or an HTTP/HTTPS URL.
 // It can return the following errors:
-//   - types.FileReadError
-//   - types.HTTPFetchError
-//   - types.HTTPStatusError
+//   - *fs.PathError
+//   - *url.Error
 func (fc *FileCache) GetOrLoad(source string) (*CachedFile, error) {
 	if val, ok := fc.cache.Load(source); ok {
 		return val.(*CachedFile), nil
@@ -65,49 +66,29 @@ func (fc *FileCache) GetOrLoad(source string) (*CachedFile, error) {
 
 // readLocalFile reads a file from the local filesystem and returns its content and filename.
 // It can return the following errors:
-//   - types.FileReadError
+//   - *fs.PathError
 func (fc *FileCache) readLocalFile(filePath string) ([]byte, string, error) {
 	content, err := os.ReadFile(filePath) //nolint:gosec
 	if err != nil {
-		return nil, "", types.NewFileReadError(filePath, err)
+		return nil, "", err
 	}
 	return content, filepath.Base(filePath), nil
 }
 
 // fetchURL downloads file contents from an HTTP/HTTPS URL.
 // It can return the following errors:
-//   - types.HTTPFetchError
-//   - types.HTTPStatusError
-func (fc *FileCache) fetchURL(url string) ([]byte, string, error) {
-	client := &http.Client{
-		Timeout: fc.requestTimeout,
-	}
+//   - *url.Error
+func (fc *FileCache) fetchURL(rawURL string) ([]byte, string, error) {
+	ctx, cancel := context.WithTimeout(fc.ctx, fc.requestTimeout)
+	defer cancel()
 
-	resp, err := client.Get(url)
+	content, err := helpers.FetchURL(ctx, rawURL)
 	if err != nil {
-		return nil, "", types.NewHTTPFetchError(url, err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, "", types.NewHTTPStatusError(url, resp.StatusCode, resp.Status)
-	}
-
-	// A declared size above the limit is refused before anything is read.
-	if resp.ContentLength > types.RemoteFetchLimit {
-		return nil, "", types.NewHTTPFetchError(url, types.ErrRemoteFileTooLarge)
-	}
-
-	content, err := io.ReadAll(io.LimitReader(resp.Body, types.RemoteFetchLimit+1))
-	if err != nil {
-		return nil, "", types.NewHTTPFetchError(url, err)
-	}
-	if len(content) > types.RemoteFetchLimit {
-		return nil, "", types.NewHTTPFetchError(url, types.ErrRemoteFileTooLarge)
+		return nil, "", err
 	}
 
 	// Extract filename from URL path
-	filename := path.Base(url)
+	filename := path.Base(rawURL)
 	if filename == "" || filename == "/" || filename == "." {
 		filename = "downloaded_file"
 	}

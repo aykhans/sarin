@@ -2,9 +2,9 @@ package script
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/dop251/goja"
-	"go.aykhans.me/sarin/internal/types"
 )
 
 // registerHTTP defines the global http function.
@@ -51,8 +51,6 @@ func (e *JsEngine) httpCall(urlValue, optsValue goja.Value) goja.Value {
 }
 
 // parseHTTPOptions fills req from a JavaScript options object.
-// It can return the following errors:
-//   - types.ScriptHTTPOptionError
 func (e *JsEngine) parseHTTPOptions(opts *goja.Object, req *HTTPRequest) error {
 	for _, name := range opts.Keys() {
 		value := opts.Get(name)
@@ -64,14 +62,14 @@ func (e *JsEngine) parseHTTPOptions(opts *goja.Object, req *HTTPRequest) error {
 		case httpOptionMethod:
 			method, ok := value.Export().(string)
 			if !ok {
-				return types.NewScriptHTTPOptionError(name, types.NewScriptTypeError("string", jsTypeName(value)))
+				return fmt.Errorf("http option %q: expected string, got %s", name, jsTypeName(value))
 			}
 
 			req.Method = method
 		case httpOptionHeaders, httpOptionParams, httpOptionCookies:
 			object, ok := value.(*goja.Object)
 			if !ok {
-				return types.NewScriptHTTPOptionError(name, types.NewScriptTypeError("object", jsTypeName(value)))
+				return fmt.Errorf("http option %q: expected object, got %s", name, jsTypeName(value))
 			}
 
 			values := e.objectToStringSliceMap(object)
@@ -86,14 +84,14 @@ func (e *JsEngine) parseHTTPOptions(opts *goja.Object, req *HTTPRequest) error {
 		case httpOptionBody:
 			body, ok := value.Export().(string)
 			if !ok {
-				return types.NewScriptHTTPOptionError(name, types.NewScriptTypeError("string", jsTypeName(value)))
+				return fmt.Errorf("http option %q: expected string, got %s", name, jsTypeName(value))
 			}
 
 			req.Body = body
 		case httpOptionTimeout:
 			timeout, ok := value.Export().(string)
 			if !ok {
-				return types.NewScriptHTTPOptionError(name, types.NewScriptTypeError("duration string", jsTypeName(value)))
+				return fmt.Errorf("http option %q: expected duration string, got %s", name, jsTypeName(value))
 			}
 
 			var err error
@@ -103,14 +101,14 @@ func (e *JsEngine) parseHTTPOptions(opts *goja.Object, req *HTTPRequest) error {
 		case httpOptionInsecure:
 			flag, ok := value.Export().(bool)
 			if !ok {
-				return types.NewScriptHTTPOptionError(name, types.NewScriptTypeError("boolean", jsTypeName(value)))
+				return fmt.Errorf("http option %q: expected boolean, got %s", name, jsTypeName(value))
 			}
 
 			req.Insecure = flag
 		case httpOptionMaxRedirects:
 			count, ok := numberValue(value)
 			if !ok {
-				return types.NewScriptHTTPOptionError(name, types.NewScriptTypeError("number", jsTypeName(value)))
+				return fmt.Errorf("http option %q: expected number, got %s", name, jsTypeName(value))
 			}
 
 			var err error
@@ -118,7 +116,7 @@ func (e *JsEngine) parseHTTPOptions(opts *goja.Object, req *HTTPRequest) error {
 				return err
 			}
 		default:
-			return types.NewScriptHTTPOptionError(name, types.ErrScriptHTTPUnknownOption)
+			return fmt.Errorf("http option %q: %w", name, errHTTPUnknownOption)
 		}
 	}
 	return nil

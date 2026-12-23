@@ -1,40 +1,9 @@
-package slice
+package helpers
 
 import (
 	"math/rand/v2"
 	"time"
 )
-
-// Cycle returns a function that cycles through the provided items infinitely.
-// Each call to the returned function returns the next item in sequence, wrapping
-// back to the first item after the last one is returned.
-//
-// If no items are provided, the returned function will always return the zero
-// value for type T.
-//
-// The returned function is not safe for concurrent use. If you need to call it
-// from multiple goroutines, you must synchronize access with a mutex or similar.
-//
-// Example:
-//
-//	next := Cycle(1, 2, 3)
-//	fmt.Println(next()) // 1
-//	fmt.Println(next()) // 2
-//	fmt.Println(next()) // 3
-//	fmt.Println(next()) // 1
-func Cycle[T any](items ...T) func() T {
-	if len(items) == 0 {
-		var zero T
-		return func() T { return zero }
-	}
-
-	index := 0
-	return func() T {
-		item := items[index]
-		index = (index + 1) % len(items)
-		return item
-	}
-}
 
 // RandomCycle returns a function that cycles through the provided items with
 // randomization. It cycles through all items sequentially, but when it completes
