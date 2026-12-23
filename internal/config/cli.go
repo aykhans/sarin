@@ -329,7 +329,13 @@ func (parser ConfigCLIParser) Parse() (*Config, error) {
 	}
 
 	// Iterate over flags that were explicitly set on the command line.
+	// A short and a long name share one Value, so each option is handled once.
+	handled := map[flag.Value]bool{}
 	flagSet.Visit(func(flagVar *flag.Flag) {
+		if handled[flagVar.Value] {
+			return
+		}
+		handled[flagVar.Value] = true
 		switch flagVar.Name {
 		// General config
 		case "show-config", "s":
