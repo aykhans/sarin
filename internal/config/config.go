@@ -524,6 +524,9 @@ func (config Config) LoadScripts(ctx context.Context) (lua, js []*script.Source,
 	load := func(field string, sources []string, engineType script.EngineType) []*script.Source {
 		loaded := make([]*script.Source, 0, len(sources))
 		for i, scriptSrc := range sources {
+			if ctx.Err() != nil {
+				break
+			}
 			name := fmt.Sprintf("%s[%d]", field, i)
 			value := ""
 			if strings.HasPrefix(scriptSrc, "@") && !strings.HasPrefix(scriptSrc, "@@") {
