@@ -8,7 +8,7 @@
 
 (buildGoModule.override { go = go_1_27; }) (finalAttrs: {
   pname = "sarin";
-  version = "1.6.0"; # bump per release
+  version = "v2.0.0-rc1"; # bump per release
 
   src = lib.cleanSource ../.;
 
