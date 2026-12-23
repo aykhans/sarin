@@ -3,10 +3,12 @@ package sarin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -311,6 +313,7 @@ func (s sarin) GetResponses() *SarinResponseData {
 // Start runs the load test until every request is sent or the run is stopped.
 // It can return the following errors:
 //   - *fs.PathError, when the log file cannot be opened
+//   - script.ChainError, when a script's top-level code fails while the workers' copies are set up
 func (s sarin) Start(stopCtrl *StopController) error {
 	var workersWG sync.WaitGroup
 
@@ -352,7 +355,7 @@ func (s sarin) Start(stopCtrl *StopController) error {
 		streamCtx, streamCancel = context.WithCancel(context.Background())
 		defer streamCancel()
 		streamCh = make(chan struct{})
-		tuiLogChannel = make(chan runtimeLog, max(s.workers, 1))
+		tuiLogChannel = make(chan runtimeLog, s.workers)
 	}
 
 	// Route logs: to the file if given, else to the TUI log box while it runs,
@@ -370,6 +373,15 @@ func (s sarin) Start(stopCtrl *StopController) error {
 		sendLog, sendRespLog = s.newWriterLog(os.Stderr)
 	}
 
+	// Every worker's scripts are set up before any request, so a failure sends nothing.
+	transformers, err := s.newTransformers()
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return err
+	}
+
 	// The deadline is a graceful stop, so one Ctrl+C after it forces the exit.
 	if s.totalDuration != nil {
 		durationTimer := time.AfterFunc(*s.totalDuration, stopCtrl.stopGracefully)
@@ -377,7 +389,7 @@ func (s sarin) Start(stopCtrl *StopController) error {
 	}
 
 	// Start workers
-	s.startWorkers(&workersWG, jobs, &counter, sendLog, sendRespLog)
+	s.startWorkers(&workersWG, transformers, jobs, &counter, sendLog, sendRespLog)
 
 	if runTUI {
 		go s.streamProgress(streamCtx, stopCtrl, streamCh, totalRequests, &counter, tuiLogChannel, showProgressBar)
@@ -438,10 +450,69 @@ func (s sarin) newChannelLog(ch chan<- runtimeLog) (runtimeLogger, respLogger) {
 	return sendLog, sendRespLog
 }
 
-func (s sarin) startWorkers(wg *sync.WaitGroup, jobs *jobSource, counter *atomic.Uint64, sendLog runtimeLogger, sendRespLog respLogger) {
-	for range max(s.workers, 1) {
+// startWorkers starts one worker per transformer, or s.workers workers when there are no scripts.
+func (s sarin) startWorkers(wg *sync.WaitGroup, transformers []*script.Transformer, jobs *jobSource, counter *atomic.Uint64, sendLog runtimeLogger, sendRespLog respLogger) {
+	for i := range s.workers {
+		var transformer *script.Transformer
+		if transformers != nil {
+			transformer = transformers[i]
+		}
 		wg.Go(func() {
-			s.Worker(jobs, counter, sendLog, sendRespLog)
+			s.Worker(transformer, jobs, counter, sendLog, sendRespLog)
 		})
 	}
+}
+
+// newTransformers creates one script transformer per worker in parallel, nil without scripts.
+// Each runs the scripts' top-level code, which can fail even though validation passed.
+// It can return the following errors:
+//   - script.ChainError, the first worker's
+//   - context.Canceled, when the run is stopped during the setup
+func (s sarin) newTransformers() ([]*script.Transformer, error) {
+	if s.scriptChain.IsEmpty() {
+		return nil, nil
+	}
+
+	transformers := make([]*script.Transformer, s.workers)
+	// One goroutine per CPU takes builds one at a time, so a stop or a failure skips the ones not started yet.
+	var (
+		wg       sync.WaitGroup
+		next     atomic.Int64
+		failed   atomic.Bool
+		firstErr error
+		errOnce  sync.Once
+	)
+	for range min(runtime.GOMAXPROCS(0), len(transformers)) {
+		wg.Go(func() {
+			for !failed.Load() && s.jobsCtx.Err() == nil {
+				i := int(next.Add(1) - 1)
+				if i >= len(transformers) {
+					return
+				}
+				transformer, err := s.scriptChain.NewTransformer()
+				if err != nil {
+					// Every worker runs the same scripts, so the first error says it all.
+					errOnce.Do(func() { firstErr = err })
+					failed.Store(true)
+					return
+				}
+				transformers[i] = transformer
+			}
+		})
+	}
+	wg.Wait()
+
+	err := firstErr
+	if err == nil {
+		err = s.jobsCtx.Err()
+	}
+	if err != nil {
+		for _, transformer := range transformers {
+			if transformer != nil {
+				transformer.Close()
+			}
+		}
+		return nil, err
+	}
+	return transformers, nil
 }

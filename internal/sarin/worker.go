@@ -61,7 +61,9 @@ func requestErrorKey(err error) string {
 	return "request generation error"
 }
 
+// Worker sends requests until the jobs run out, using scriptTransformer, nil without scripts, which it closes.
 func (s sarin) Worker(
+	scriptTransformer *script.Transformer,
 	jobs *jobSource,
 	counter *atomic.Uint64,
 	sendLog runtimeLogger,
@@ -72,15 +74,7 @@ func (s sarin) Worker(
 	defer fasthttp.ReleaseRequest(req)
 	defer fasthttp.ReleaseResponse(resp)
 
-	// Create script transformer for this worker (engines are not thread-safe)
-	// Scripts are pre-validated in NewSarin, so this should not fail
-	var scriptTransformer *script.Transformer
-	if !s.scriptChain.IsEmpty() {
-		var err error
-		scriptTransformer, err = s.scriptChain.NewTransformer()
-		if err != nil {
-			panic(err)
-		}
+	if scriptTransformer != nil {
 		defer scriptTransformer.Close()
 	}
 
