@@ -188,7 +188,8 @@ func nodeProblems(node *yaml.Node, err error) []lineError {
 	problems := make([]lineError, len(loadErrors))
 	for i, loadError := range loadErrors {
 		line := loadError.Mark.Line
-		if line == 0 {
+		// An alias's error points into its anchor, but the alias line is where the bad value is used.
+		if line == 0 || node.Kind == yaml.AliasNode {
 			line = node.Line
 		}
 		problems[i] = lineError{line, errors.New(yamlErrorText(loadError))}
