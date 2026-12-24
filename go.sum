@@ -62,8 +62,8 @@ github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06 h1:e3d0GqpC//2tTV8c4
 github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06/go.mod h1:f2N4/YqLrDrVp5TT4AefKt4trMkR5vN6+yaqpJBUerQ=
 github.com/valyala/bytebufferpool v1.0.0 h1:GqA5TC/0021Y/b9FG4Oi9Mr3q7XYx6KllzawFIhcdPw=
 github.com/valyala/bytebufferpool v1.0.0/go.mod h1:6bBcMArwyJ5K/AmCkWv1jt77kVWyCJ6HpOuEn7z0Csc=
-github.com/valyala/fasthttp v1.83.0 h1:ItCR+a6Ul1dmWRHUGK5qMREcYcndRc8lRZTy6ygwGug=
-github.com/valyala/fasthttp v1.83.0/go.mod h1:cETsIctHKkn3rHp09ALVAfIVRzwtygQG2PetssxPwOw=
+github.com/valyala/fasthttp v1.84.0 h1:+GAQnGlmI7E00qoE9H71dEPC2OZxjz7LLxCQPIxCeBo=
+github.com/valyala/fasthttp v1.84.0/go.mod h1:447gLsZvQhIKIZef6gCivezjC4aQg8z0K2g4DeZLYqc=
 github.com/xo/terminfo v1.3.1 h1:4ZwPCuu4PEFw0PkNp3Hv/x3gqvgLCzYhurszsj101cM=
 github.com/xo/terminfo v1.3.1/go.mod h1:lGzkSo8Fe7IRh/w+Gqz7n5mDog4FVXCj3gy/DYTBqio=
 github.com/yuin/gopher-lua v1.1.2 h1:yF/FjE3hD65tBbt0VXLE13HWS9h34fdzJmrWRXwobGA=
