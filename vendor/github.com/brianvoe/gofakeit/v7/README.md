@@ -950,4 +950,8 @@ Song() *SongInfo
 SongName() string
 SongArtist() string
 SongGenre() string
+Album() *AlbumInfo
+AlbumName() string
+AlbumLabel() string
+AlbumGenre() string
 ```
