@@ -730,6 +730,7 @@ AchRouting() string
 AchAccount() string
 BitcoinAddress() string
 BitcoinPrivateKey() string
+NanoAddress() string
 BankName() string
 BankType() string
 ```
@@ -950,4 +951,8 @@ Song() *SongInfo
 SongName() string
 SongArtist() string
 SongGenre() string
+Album() *AlbumInfo
+AlbumName() string
+AlbumLabel() string
+AlbumGenre() string
 ```

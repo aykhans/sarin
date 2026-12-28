@@ -25,6 +25,7 @@ const hashtag = '#'
 const questionmark = '?'
 const dash = '-'
 const base58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+const nanoBase32 = "13456789abcdefghijkmnopqrstuwxyz"
 const minUint = 0
 const maxUint = ^uint(0)
 const minInt = -maxInt - 1
@@ -65,7 +66,7 @@ func replaceWithNumbers(f *Faker, str string) string {
 		}
 	}
 	if str[0] == hashtag && bytestr[0] == '0' {
-		bytestr[0] = byte(f.IntN(8)+1) + '0'
+		bytestr[0] = byte(f.IntN(9)+1) + '0'
 	}
 
 	return string(bytestr)
@@ -119,7 +120,7 @@ func replaceWithNumbersAndLetters(f *Faker, str string) string {
 		}
 	}
 	if str[0] == hashtag && bytestr[0] == '0' {
-		bytestr[0] = byte(f.IntN(8)+1) + '0'
+		bytestr[0] = byte(f.IntN(9)+1) + '0'
 	}
 	for i := start; i < len(bytestr); i++ {
 		if bytestr[i] == questionmark {
@@ -136,7 +137,8 @@ func randLetter(f *Faker) rune {
 }
 
 func randCharacter(f *Faker, s string) string {
-	return string(s[f.Int64()%int64(len(s))])
+	// Clear the sign bit so the modulo is always a valid index.
+	return string(s[f.Uint64()&^(1<<63)%uint64(len(s))])
 }
 
 // Generate random lowercase ASCII letter between a and f
@@ -286,6 +288,14 @@ func anyToString(a any) string {
 	// If it's a slice of bytes or struct, unmarshal it into an interface
 	if bytes, ok := a.([]byte); ok {
 		return string(bytes)
+	}
+
+	// A type with its own text form, like time.Time, is written as that text. As json it would be
+	// written with quotes around it.
+	if tm, ok := a.(encoding.TextMarshaler); ok {
+		if text, err := tm.MarshalText(); err == nil {
+			return string(text)
+		}
 	}
 
 	// If it's a struct, map, or slice, convert to JSON

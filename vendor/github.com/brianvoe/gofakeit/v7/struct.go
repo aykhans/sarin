@@ -30,7 +30,11 @@ func Struct(v any) error { return structFunc(GlobalFaker, v) }
 func (f *Faker) Struct(v any) error { return structFunc(f, v) }
 
 func structFunc(f *Faker, v any) error {
-	return r(f, reflect.TypeOf(v), reflect.ValueOf(v), "", 0, 0)
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() || (rv.Kind() == reflect.Pointer && rv.IsNil()) {
+		return errors.New("cannot populate a nil Struct destination")
+	}
+	return r(f, rv.Type(), rv, "", 0, 0)
 }
 
 // isJSONRawMessage reports whether t is encoding/json.RawMessage.
@@ -120,6 +124,10 @@ func rCustom(f *Faker, v reflect.Value, tag string) error {
 	if fieldElem.Kind() != v.Kind() {
 		// return error saying the field and kinds that do not match
 		return errors.New("field kind " + fieldElem.Kind().String() + " does not match expected kind " + v.Kind().String())
+	}
+
+	if !fieldElem.CanConvert(v.Type()) {
+		return fmt.Errorf("cannot convert lookup result %s to %s", fieldElem.Type(), v.Type())
 	}
 
 	// Set the value
@@ -423,7 +431,7 @@ func rInt(f *Faker, t reflect.Type, v reflect.Value, tag string) error {
 			return err
 		}
 
-		i, err := strconv.ParseInt(genStr, 10, 64)
+		i, err := strconv.ParseInt(genStr, 10, t.Bits())
 		if err != nil {
 			return err
 		}
@@ -435,20 +443,12 @@ func rInt(f *Faker, t reflect.Type, v reflect.Value, tag string) error {
 			return err
 		}
 
-		switch i := value.(type) {
-		case int:
-			v.SetInt(int64(i))
-		case int8:
-			v.SetInt(int64(i))
-		case int16:
-			v.SetInt(int64(i))
-		case int32:
-			v.SetInt(int64(i))
-		case int64:
-			v.SetInt(int64(i))
-		default:
-			return errors.New("call to Fake method did not return an integer")
+		// The method can return a wider type than the field
+		n := reflect.ValueOf(value).Int()
+		if v.OverflowInt(n) {
+			return fmt.Errorf("call to Fake method returned %v for %s: %w", n, t, strconv.ErrRange)
 		}
+		v.SetInt(n)
 	} else {
 		// If no tag or error converting to int, set with random value
 		switch t.Kind() {
@@ -475,7 +475,7 @@ func rUint(f *Faker, t reflect.Type, v reflect.Value, tag string) error {
 			return err
 		}
 
-		u, err := strconv.ParseUint(genStr, 10, 64)
+		u, err := strconv.ParseUint(genStr, 10, t.Bits())
 		if err != nil {
 			return err
 		}
@@ -487,20 +487,12 @@ func rUint(f *Faker, t reflect.Type, v reflect.Value, tag string) error {
 			return err
 		}
 
-		switch i := value.(type) {
-		case uint:
-			v.SetUint(uint64(i))
-		case uint8:
-			v.SetUint(uint64(i))
-		case uint16:
-			v.SetUint(uint64(i))
-		case uint32:
-			v.SetUint(uint64(i))
-		case uint64:
-			v.SetUint(uint64(i))
-		default:
-			return errors.New("call to Fake method did not return an unsigned integer")
+		// The method can return a wider type than the field
+		n := reflect.ValueOf(value).Uint()
+		if v.OverflowUint(n) {
+			return fmt.Errorf("call to Fake method returned %v for %s: %w", n, t, strconv.ErrRange)
 		}
+		v.SetUint(n)
 	} else {
 		// If no tag or error converting to uint, set with random value
 		switch t.Kind() {
@@ -527,7 +519,7 @@ func rFloat(f *Faker, t reflect.Type, v reflect.Value, tag string) error {
 			return err
 		}
 
-		f, err := strconv.ParseFloat(genStr, 64)
+		f, err := strconv.ParseFloat(genStr, t.Bits())
 		if err != nil {
 			return err
 		}
@@ -539,14 +531,12 @@ func rFloat(f *Faker, t reflect.Type, v reflect.Value, tag string) error {
 			return err
 		}
 
-		switch i := value.(type) {
-		case float32:
-			v.SetFloat(float64(i))
-		case float64:
-			v.SetFloat(float64(i))
-		default:
-			return errors.New("call to Fake method did not return a float")
+		// The method can return a wider type than the field
+		n := reflect.ValueOf(value).Float()
+		if v.OverflowFloat(n) {
+			return fmt.Errorf("call to Fake method returned %v for %s: %w", n, t, strconv.ErrRange)
 		}
+		v.SetFloat(n)
 	} else {
 		// If no tag or error converting to float, set with random value
 		switch t.Kind() {
