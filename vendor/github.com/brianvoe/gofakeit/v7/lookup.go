@@ -207,6 +207,10 @@ func (m *MapParamsValue) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 
+	if _, ok := s.(map[string]any); ok {
+		*m = append(*m, string(data))
+		return nil
+	}
 	*m = append(*m, mapParamsValueString(s))
 	return nil
 }
@@ -341,7 +345,7 @@ func (i *Info) GetAny(m *MapParams, field string) (any, error) {
 
 	err = json.Unmarshal([]byte(value[0]), &anyValue)
 	if err == nil {
-		return valueBool, nil
+		return anyValue, nil
 	}
 
 	return value[0], nil
@@ -404,7 +408,12 @@ func (i *Info) GetField(m *MapParams, field string) (*Param, []string, error) {
 // paramDefault returns the default of a param as a list of values
 func paramDefault(p *Param) []string {
 	// If p.Type is []uint, then we need to convert it to []string
-	if strings.HasPrefix(p.Default, "[") {
+	if strings.HasPrefix(p.Default, "[") && strings.HasSuffix(p.Default, "]") {
+		// For a list [] is an empty list, any other param needs a value as the getters read value[0]
+		if p.Default == "[]" && strings.HasPrefix(p.Type, "[") {
+			return []string{}
+		}
+
 		// Remove [] from type
 		defaultClean := p.Default[1 : len(p.Default)-1]
 
@@ -439,7 +448,7 @@ func (i *Info) GetInt(m *MapParams, field string) (int, error) {
 	}
 
 	// Try to convert to int
-	valueInt, err := strconv.ParseInt(value[0], 10, 64)
+	valueInt, err := strconv.ParseInt(value[0], 10, strconv.IntSize)
 	if err != nil {
 		return 0, fmt.Errorf("%s field could not parse to int value", p.Field)
 	}
@@ -455,7 +464,7 @@ func (i *Info) GetUint(m *MapParams, field string) (uint, error) {
 	}
 
 	// Try to convert to int
-	valueUint, err := strconv.ParseUint(value[0], 10, 64)
+	valueUint, err := strconv.ParseUint(value[0], 10, strconv.IntSize)
 	if err != nil {
 		return 0, fmt.Errorf("%s field could not parse to int value", p.Field)
 	}
@@ -524,7 +533,7 @@ func (i *Info) GetIntArray(m *MapParams, field string) ([]int, error) {
 
 	var ints []int
 	for i := range value {
-		valueInt, err := strconv.ParseInt(value[i], 10, 64)
+		valueInt, err := strconv.ParseInt(value[i], 10, strconv.IntSize)
 		if err != nil {
 			return nil, fmt.Errorf("%s value could not parse to int", value[i])
 		}
@@ -543,7 +552,7 @@ func (i *Info) GetUintArray(m *MapParams, field string) ([]uint, error) {
 
 	var uints []uint
 	for i := range value {
-		valueUint, err := strconv.ParseUint(value[i], 10, 64)
+		valueUint, err := strconv.ParseUint(value[i], 10, strconv.IntSize)
 		if err != nil {
 			return nil, fmt.Errorf("%s value could not parse to uint", value[i])
 		}
