@@ -1,10 +1,12 @@
 package gofakeit
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"regexp/syntax"
 	"strings"
 	"unicode"
@@ -45,7 +47,7 @@ func (f *Faker) Generate(dataVal string) (string, error) { return generate(f, da
 
 func generate(f *Faker, dataVal string) (string, error) {
 	// Replace # with numbers and ? with letters
-	dataVal = replaceWithNumbersAndLetters(f, dataVal)
+	dataVal = restoreRegexParams(replaceWithNumbersAndLetters(f, dataVal), dataVal)
 
 	// Check if string has any replaceable values
 	if !strings.Contains(dataVal, "{") {
@@ -69,21 +71,7 @@ func generate(f *Faker, dataVal string) (string, error) {
 		// Append everything before the brace
 		result.WriteString(dataVal[i:start])
 
-		// Find matching closing brace (handle nested brackets)
-		end := -1
-		depth := 0
-		for j := start; j < len(dataVal); j++ {
-			if dataVal[j] == '{' {
-				depth++
-			} else if dataVal[j] == '}' {
-				depth--
-				if depth == 0 {
-					end = j
-					break
-				}
-			}
-		}
-
+		end := closingBrace(dataVal, start)
 		if end == -1 {
 			// No closing brace, append rest and break
 			result.WriteString(dataVal[start:])
@@ -129,6 +117,9 @@ func generate(f *Faker, dataVal string) (string, error) {
 			// Write the generated value
 			if s, ok := fValue.(string); ok {
 				result.WriteString(s)
+			} else if reflect.ValueOf(fValue).Kind() == reflect.Pointer {
+				// %v writes the pointers inside a struct, like the job of a person, as memory addresses
+				result.WriteString(anyToString(fValue))
 			} else {
 				result.WriteString(fmt.Sprintf("%v", fValue))
 			}
@@ -141,6 +132,53 @@ func generate(f *Faker, dataVal string) (string, error) {
 	}
 
 	return result.String(), nil
+}
+
+// closingBrace returns the index of the brace that closes the one at start (handles nested
+// brackets), or -1 if there is none
+func closingBrace(str string, start int) int {
+	depth := 0
+	for i := start; i < len(str); i++ {
+		switch str[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// restoreRegexParams puts back the # and ? of every {regex:...} in the original string, they are
+// part of the pattern. Replacing them doesn't change the length, so the positions still match.
+func restoreRegexParams(replaced, original string) string {
+	const prefix = "{regex:"
+	if replaced == original || !strings.Contains(original, prefix) {
+		return replaced
+	}
+
+	var result strings.Builder
+	result.Grow(len(original))
+	last := 0
+	for {
+		start := strings.Index(original[last:], prefix)
+		if start == -1 {
+			break
+		}
+		start += last
+		end := closingBrace(original, start)
+		if end == -1 {
+			break
+		}
+		result.WriteString(replaced[last:start])
+		result.WriteString(original[start:end])
+		last = end
+	}
+	result.WriteString(replaced[last:])
+	return result.String()
 }
 
 // FixedWidthOptions defines values needed for csv generation
@@ -164,72 +202,77 @@ func fixeWidthFunc(f *Faker, co *FixedWidthOptions) (string, error) {
 		co = &FixedWidthOptions{}
 	}
 
-	// Make sure you set a row count
-	if co.RowCount <= 0 {
-		co.RowCount = f.IntN(10) + 1
+	// Make sure you set a row count, without changing the options of the caller
+	rowCount := co.RowCount
+	if rowCount <= 0 {
+		rowCount = f.IntN(10) + 1
 	}
 
 	// Check fields
-	if len(co.Fields) <= 0 {
+	fields := co.Fields
+	if len(fields) <= 0 {
 		// Create random fields
-		co.Fields = []Field{
+		fields = []Field{
 			{Name: "Name", Function: "{firstname} {lastname}"},
 			{Name: "Email", Function: "email"},
 			{Name: "Password", Function: "password", Params: MapParams{"special": {"false"}, "space": {"false"}}},
 		}
 	}
 
-	data := [][]string{}
+	columns := make([][]string, len(fields))
 	hasHeader := false
 
-	// Loop through fields, generate data and add to data array
-	for _, field := range co.Fields {
-		// Start new row
-		row := []string{}
-
-		// Add name to first value
+	// Generate one column at a time to preserve the sequence for seeded fakers.
+	for j, field := range fields {
+		column := []string{field.Name}
 		if field.Name != "" {
 			hasHeader = true
 		}
-		row = append(row, field.Name)
 
 		// Get function
 		funcInfo := GetFuncLookup(field.Function)
 		var value any
-		if funcInfo == nil {
+		if field.Function == "autoincrement" {
+			// Count up from 1
+			for i := 1; i <= rowCount; i++ {
+				column = append(column, fmt.Sprintf("%d", i))
+			}
+		} else if funcInfo == nil {
 			// Try to run the function through generate
-			for i := 0; i < co.RowCount; i++ {
+			for i := 0; i < rowCount; i++ {
 				genStr, err := generate(f, field.Function)
 				if err != nil {
 					return "", err
 				}
 
-				row = append(row, genStr)
+				column = append(column, genStr)
 			}
 		} else {
 			// Generate function value
 			var err error
-			for i := 0; i < co.RowCount; i++ {
+			for i := 0; i < rowCount; i++ {
 				value, err = funcInfo.Generate(f, &field.Params, funcInfo)
 				if err != nil {
 					return "", err
 				}
 
-				// Add value to row
-				row = append(row, anyToString(value))
+				s, ok := value.(string)
+				if !ok {
+					s = anyToString(value)
+				}
+				column = append(column, s)
 			}
 		}
 
-		// Add row to data
-		data = append(data, row)
+		columns[j] = column
 	}
 
 	var result strings.Builder
 
 	// Calculate column widths
-	colWidths := make([]int, len(data))
-	for i, row := range data {
-		for _, value := range row {
+	colWidths := make([]int, len(columns))
+	for i, column := range columns {
+		for _, value := range column {
 			width := len(value) + 5
 			if width > colWidths[i] {
 				colWidths[i] = width
@@ -237,23 +280,25 @@ func fixeWidthFunc(f *Faker, co *FixedWidthOptions) (string, error) {
 		}
 	}
 
-	// Append table rows to the string, excluding the entire row if the first value is empty
-	for i := 0; i < len(data[0]); i++ {
+	// Reuse a row buffer so we can trim trailing spaces even when the last fields are empty.
+	var row bytes.Buffer
+	for i := 0; i <= rowCount; i++ {
 		if !hasHeader && i == 0 {
-			continue // Skip the entire column if the first value is empty
+			continue
 		}
 
-		var resultRow strings.Builder
-		for j, row := range data {
-			resultRow.WriteString(fmt.Sprintf("%-*s", colWidths[j], row[i]))
+		row.Reset()
+		for j, column := range columns {
+			value := column[i]
+			row.WriteString(value)
+			if j < len(columns)-1 {
+				// Match fmt's field width, which counts runes rather than bytes.
+				row.WriteString(strings.Repeat(" ", colWidths[j]-utf8.RuneCountInString(value)))
+			}
 		}
-
-		// Trim trailing spaces
-		result.WriteString(strings.TrimRight(resultRow.String(), " "))
-
-		// Only add new line if not the last row
-		if i != len(data[0])-1 {
-			result.WriteString("\n")
+		result.Write(bytes.TrimRight(row.Bytes(), " "))
+		if i < rowCount {
+			result.WriteByte('\n')
 		}
 	}
 

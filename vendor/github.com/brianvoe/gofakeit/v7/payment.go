@@ -110,10 +110,11 @@ func creditCardNumber(f *Faker, cco *CreditCardOptions) string {
 	if cco == nil {
 		cco = &CreditCardOptions{}
 	}
-	if len(cco.Types) == 0 {
-		cco.Types = data.CreditCardTypes
+	types := cco.Types
+	if len(types) == 0 {
+		types = data.CreditCardTypes
 	}
-	ccType := randomString(f, cco.Types)
+	ccType := randomString(f, types)
 
 	// Get Card info
 	var cardInfo data.CreditCardInfo
@@ -132,6 +133,7 @@ func creditCardNumber(f *Faker, cco *CreditCardOptions) string {
 	} else {
 		numStr = strconv.FormatUint(uint64(randomUint(f, cardInfo.Patterns)), 10)
 	}
+	prefixLen := len(numStr)
 	diff := int(length) - len(numStr)
 	if diff > 0 {
 		numStr += strings.Repeat("#", diff)
@@ -151,11 +153,18 @@ func creditCardNumber(f *Faker, cco *CreditCardOptions) string {
 	}
 
 	// Loop through until its a valid luhn
+	first := ui
 	for {
 		if isLuhn(formatCard(ui)) {
 			break
 		}
 		ui++
+	}
+
+	// Counting up can carry into the bin. The valid check digit is then below the first one.
+	if diff > 0 && !strings.HasPrefix(formatCard(ui), numStr[:prefixLen]) {
+		for ui = first; !isLuhn(formatCard(ui)); ui-- {
+		}
 	}
 	numStr = formatCard(ui)
 
@@ -262,11 +271,15 @@ func (f *Faker) BitcoinAddress() string { return bitcoinAddress(f) }
 
 func bitcoinAddress(f *Faker) string {
 	prefix := randomString(f, []string{"1", "3"})
+	size := number(f, 25, 34)
+
 	var b strings.Builder
-	for range number(f, 25, 34) {
+	b.Grow(len(prefix) + size)
+	b.WriteString(prefix)
+	for range size {
 		b.WriteString(randCharacter(f, base58))
 	}
-	return prefix + b.String()
+	return b.String()
 }
 
 // BitcoinPrivateKey will generate a random bitcoin private key base58 consisting of numbers, upper and lower characters
@@ -276,11 +289,31 @@ func BitcoinPrivateKey() string { return bitcoinPrivateKey(GlobalFaker) }
 func (f *Faker) BitcoinPrivateKey() string { return bitcoinPrivateKey(f) }
 
 func bitcoinPrivateKey(f *Faker) string {
-	var b strings.Builder
-	for range 49 {
-		b.WriteString(randCharacter(f, base58))
+	// The second character is picked last, so a seed keeps giving the same key
+	var b [51]byte
+	b[0] = '5'
+	for i := 2; i < len(b); i++ {
+		b[i] = randCharacter(f, base58)[0]
 	}
-	return "5" + randomString(f, []string{"H", "J", "K"}) + b.String()
+	b[1] = randomString(f, []string{"H", "J", "K"})[0]
+	return string(b[:])
+}
+
+// NanoAddress will generate a random Nano (XNO) address: nano_ followed by 60 characters of Nano's base32 alphabet
+func NanoAddress() string { return nanoAddress(GlobalFaker) }
+
+// NanoAddress will generate a random Nano (XNO) address: nano_ followed by 60 characters of Nano's base32 alphabet
+func (f *Faker) NanoAddress() string { return nanoAddress(f) }
+
+func nanoAddress(f *Faker) string {
+	var b strings.Builder
+	b.Grow(len("nano_") + 60)
+	b.WriteString("nano_")
+	b.WriteString(randomString(f, []string{"1", "3"}))
+	for range 59 {
+		b.WriteString(randCharacter(f, nanoBase32))
+	}
+	return b.String()
 }
 
 func BankName() string { return bankName(GlobalFaker) }
@@ -522,6 +555,21 @@ func addPaymentLookup() {
 			"bitcoin", "btc", "wallet", "blockchain", "public", "key", "hash", "base58",
 		},
 		Generate: func(f *Faker, m *MapParams, info *Info) (any, error) { return bitcoinAddress(f), nil },
+	})
+
+	AddFuncLookup("nanoaddress", Info{
+		Display:     "Nano Address",
+		Category:    "payment",
+		Description: "Public account address used to send and receive Nano (XNO)",
+		Example:     "nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3",
+		Output:      "string",
+		Aliases: []string{
+			"xno address", "nano wallet", "nano account",
+		},
+		Keywords: []string{
+			"nano", "xno", "wallet", "account", "block-lattice", "public", "base32",
+		},
+		Generate: func(f *Faker, m *MapParams, info *Info) (any, error) { return nanoAddress(f), nil },
 	})
 
 	AddFuncLookup("bitcoinprivatekey", Info{
