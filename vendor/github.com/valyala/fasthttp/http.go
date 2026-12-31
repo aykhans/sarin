@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/valyala/bytebufferpool"
 )
@@ -56,8 +57,9 @@ type Request struct {
 	multipartFormBoundary string
 	preParsedFormSize     int // Original body size when preReadMultipartForm parsed the form.
 
-	postArgs   Args
-	userValues userData
+	postArgs     Args
+	postArgsUsed int // Bytes parsed, copied or written since the postArgs buffers were last checked.
+	userValues   userData
 
 	bodyRaw []byte
 
@@ -74,11 +76,17 @@ type Request struct {
 	// if <= 0, means not set
 	timeout time.Duration
 
-	secureErrorLogMessage bool
-
-	// Group bool members in order to reduce Request object size.
+	// Keep the four flags cleared by resetSkipHeader together so the compiler
+	// can reset them with a single store.
 	parsedURI      bool
 	parsedPostArgs bool
+	bodyExposed    bool // Body may have returned a slice backed by body.
+
+	// Used by Server to indicate the request was received on a HTTPS endpoint.
+	// Client/HostClient shouldn't use this field but should depend on the uri.scheme instead.
+	isTLS bool
+
+	secureErrorLogMessage bool
 
 	// KeepBodyBuffer controls whether the request body buffer is kept
 	// across Reset() and ResetBody() calls instead of returning it to requestBodyPool.
@@ -95,9 +103,8 @@ type Request struct {
 	//   - CopyTo leaves the destination's KeepBodyBuffer setting unchanged.
 	//   - ReleaseRequest clears the setting and releases the buffer to the pool.
 	//   - Server contexts clear the public setting between requests.
-	//   - PipelineClient.DoTimeout and DoDeadline may copy body data to preserve
-	//     caller ownership across timeouts, so enabling this isn't necessarily
-	//     faster for those methods.
+	//   - PipelineClient.DoTimeout and DoDeadline may copy the body to keep
+	//     the buffer attached to the request across timeouts.
 	KeepBodyBuffer bool
 	keepBodyBuffer bool
 
@@ -105,10 +112,6 @@ type Request struct {
 	// inside the normal buffered request path. This is deliberately not copied
 	// by Request.CopyTo; it is scoped to the helper's synchronous Do call.
 	forceResponseBodyBuffering bool
-
-	// Used by Server to indicate the request was received on a HTTPS endpoint.
-	// Client/HostClient shouldn't use this field but should depend on the uri.scheme instead.
-	isTLS bool
 
 	// Use Host header (request.Header.SetHost) instead of the host from SetRequestURI, SetHost, or URI().SetHost
 	UseHostHeader bool
@@ -164,6 +167,32 @@ type Response struct {
 	// Do method returns aren't handled by that client's retry callbacks.
 	// Use SetBodyStream to set the body stream when writing a response.
 	StreamBody bool
+
+	// StreamBodyIf limits StreamBody to the responses it returns true for.
+	//
+	// When streaming is enabled, by StreamBody or by the client's
+	// StreamResponseBody, and StreamBodyIf is set, it is called after the
+	// response header has been read and before the body is. If it returns
+	// true the body is streamed. If it returns false the body is read into
+	// memory as if streaming were disabled: maxBodySize and the client's
+	// MaxResponseBodySize apply, and the response has no body stream.
+	//
+	// header.ContentLength() is -1 for a chunked body and -2 for a body that
+	// ends when the connection is closed. header is only valid until
+	// StreamBodyIf returns.
+	//
+	// Read, ReadLimitBody and the client methods don't call StreamBodyIf for
+	// a 1xx, 204 or 304 response, nor for any response when SkipBody is set.
+	// Only the client methods know the request method, so only they also
+	// skip it for a response to a HEAD request and for a 2xx response to
+	// CONNECT: Read and ReadLimitBody call StreamBodyIf for these unless
+	// SkipBody is set. ReadBody checks none of this, so calling it directly
+	// calls StreamBodyIf for all of them. PipelineClient never calls it,
+	// because it buffers every body.
+	//
+	// Reset clears StreamBodyIf and CopyTo doesn't copy it. The clients keep
+	// it across the retries and redirects of one call.
+	StreamBodyIf func(header *ResponseHeader) bool
 
 	// Response.Read() skips reading body if set to true.
 	// Use it for reading HEAD responses.
@@ -251,8 +280,19 @@ func (req *Request) RequestURI() []byte {
 // than a path (RFC 9112, Section 3.2.3), so it is rebuilt without path
 // normalization, which would turn the authority-form "example.com:443" into
 // the origin-form "/example.com:443".
+//
+// The asterisk-form "*" of a server-wide OPTIONS request (RFC 9112,
+// Section 3.2.4) isn't a path either. It's kept as is, like net/http does,
+// instead of becoming "/%2A". Only when there's no query to write though,
+// since "*?x=1" isn't a valid target.
 func (req *Request) requestURIFromURI() []byte {
-	return req.uri.requestURIBytes(req.uri.DisablePathNormalizing || req.Header.IsConnect())
+	disablePathNormalizing := req.uri.DisablePathNormalizing || req.Header.IsConnect()
+	if !disablePathNormalizing && req.Header.IsOptions() && string(req.uri.PathOriginal()) == "*" {
+		if requestURI := req.uri.requestURIBytes(true); string(requestURI) == "*" {
+			return requestURI
+		}
+	}
+	return req.uri.requestURIBytes(disablePathNormalizing)
 }
 
 // StatusCode returns response status code.
@@ -570,10 +610,15 @@ func (req *Request) bodyBytes() []byte {
 	if req.bodyStream != nil {
 		bodyBuf := req.bodyBuffer()
 		bodyBuf.Reset()
-		_, err := copyBodyStream(bodyBuf, req.bodyStream)
+		stream := req.bodyStream
+		_, err := copyBodyStream(bodyBuf, stream)
 		req.closeBodyStream() //nolint:errcheck
 		if err != nil {
-			bodyBuf.SetString(err.Error())
+			// Body and SwapBody cannot return an error. Keep the bytes
+			// received before a premature EOF on a fixed-length request.
+			if rs, ok := stream.(*requestStream); !ok || rs.releaseOnClose || !rs.truncated() {
+				bodyBuf.SetString(err.Error())
+			}
 		}
 	}
 	if req.body == nil {
@@ -596,6 +641,32 @@ func (req *Request) bodyBuffer() *bytebufferpool.ByteBuffer {
 	}
 	req.bodyRaw = nil
 	return req.body
+}
+
+// bufferBodyRaw copies the body set with SetBodyRaw into the body buffer,
+// reserving space for extra bytes to be appended so the buffer does not
+// immediately grow and copy bodyRaw a second time.
+func (resp *Response) bufferBodyRaw(extra int) {
+	bodyRaw := resp.bodyRaw
+	copyBodyRaw(resp.bodyBuffer(), bodyRaw, extra)
+}
+
+// bufferBodyRaw copies the body set with SetBodyRaw into the body buffer,
+// reserving space for extra bytes to be appended so the buffer does not
+// immediately grow and copy bodyRaw a second time.
+func (req *Request) bufferBodyRaw(extra int) {
+	bodyRaw := req.bodyRaw
+	copyBodyRaw(req.bodyBuffer(), bodyRaw, extra)
+}
+
+func copyBodyRaw(bb *bytebufferpool.ByteBuffer, bodyRaw []byte, extra int) {
+	n := len(bodyRaw) + extra
+	if cap(bb.B) < n {
+		bb.B = make([]byte, len(bodyRaw), n)
+		copy(bb.B, bodyRaw)
+		return
+	}
+	bb.B = append(bb.B[:0], bodyRaw...)
 }
 
 var (
@@ -824,7 +895,7 @@ func (req *Request) BodyUncompressedWithLimit(maxBodySize int) ([]byte, error) {
 		return req.Body(), nil
 	case caseInsensitiveCompare(ce, strDeflate):
 		decode = req.BodyInflateWithLimit
-	case caseInsensitiveCompare(ce, strGzip):
+	case caseInsensitiveCompare(ce, strGzip) || caseInsensitiveCompare(ce, strXGzip):
 		decode = req.BodyGunzipWithLimit
 	case caseInsensitiveCompare(ce, strBr):
 		decode = req.BodyUnbrotliWithLimit
@@ -873,7 +944,7 @@ func (resp *Response) BodyUncompressedWithLimit(maxBodySize int) ([]byte, error)
 		return resp.Body(), nil
 	case caseInsensitiveCompare(ce, strDeflate):
 		decode = resp.BodyInflateWithLimit
-	case caseInsensitiveCompare(ce, strGzip):
+	case caseInsensitiveCompare(ce, strGzip) || caseInsensitiveCompare(ce, strXGzip):
 		decode = resp.BodyGunzipWithLimit
 	case caseInsensitiveCompare(ce, strBr):
 		decode = resp.BodyUnbrotliWithLimit
@@ -907,8 +978,17 @@ func (req *Request) BodyWriteTo(w io.Writer) error {
 // BodyWriteTo writes response body to w.
 func (resp *Response) BodyWriteTo(w io.Writer) error {
 	if resp.bodyStream != nil {
+		compressed := asCompressedBodyStream(resp.bodyStream)
 		_, err := copyBodyStream(w, resp.bodyStream)
 		resp.closeBodyStream(err) //nolint:errcheck
+		if err == nil && compressed != nil {
+			// A Close error doesn't fail the write. A panic the compressor's
+			// goroutine recovered from the stream's Close does: it would
+			// have reached this caller from a body that isn't compressed.
+			if panicErr := compressed.recoveredClosePanic(); panicErr != nil {
+				err = panicErr
+			}
+		}
 		return err
 	}
 	_, err := w.Write(resp.bodyBytes())
@@ -919,12 +999,18 @@ func (resp *Response) BodyWriteTo(w io.Writer) error {
 //
 // It is safe re-using p after the function returns.
 func (resp *Response) AppendBody(p []byte) {
+	if resp.bodyRaw != nil {
+		resp.bufferBodyRaw(len(p))
+	}
 	resp.closeBodyStream(nil)  //nolint:errcheck
 	resp.bodyBuffer().Write(p) //nolint:errcheck
 }
 
 // AppendBodyString appends s to response body.
 func (resp *Response) AppendBodyString(s string) {
+	if resp.bodyRaw != nil {
+		resp.bufferBodyRaw(len(s))
+	}
 	resp.closeBodyStream(nil)        //nolint:errcheck
 	resp.bodyBuffer().WriteString(s) //nolint:errcheck
 }
@@ -969,7 +1055,7 @@ func (resp *Response) SetBodyRaw(body []byte) {
 	resp.bodyRaw = body
 }
 
-// SetBodyRaw sets response body, but without copying it.
+// SetBodyRaw sets the request body without copying it.
 //
 // From this point onward the body argument must not be changed.
 func (req *Request) SetBodyRaw(body []byte) {
@@ -1010,6 +1096,7 @@ func (req *Request) ReleaseBody(size int) {
 	if cap(req.body.B) > size {
 		req.closeBodyStream() //nolint:errcheck
 		req.body = nil
+		req.bodyExposed = false
 	}
 }
 
@@ -1019,6 +1106,9 @@ func (req *Request) ReleaseBody(size int) {
 // It is forbidden to use the body passed to SwapBody after
 // the function returns.
 func (resp *Response) SwapBody(body []byte) []byte {
+	if resp.bodyRaw != nil {
+		resp.bufferBodyRaw(0)
+	}
 	bb := resp.bodyBuffer()
 
 	if resp.bodyStream != nil {
@@ -1044,22 +1134,26 @@ func (resp *Response) SwapBody(body []byte) []byte {
 // It is forbidden to use the body passed to SwapBody after
 // the function returns.
 func (req *Request) SwapBody(body []byte) []byte {
-	bb := req.bodyBuffer()
-
+	req.resetPostArgs()
+	if req.bodyRaw != nil {
+		req.bufferBodyRaw(0)
+	}
 	if req.bodyStream != nil {
-		bb.Reset()
-		_, err := copyBodyStream(bb, req.bodyStream)
-		req.closeBodyStream() //nolint:errcheck
-		if err != nil {
-			bb.Reset()
+		req.bodyBytes()
+	}
+
+	bb := req.bodyBuffer()
+	if req.onlyMultipartForm() {
+		// A pre-parsed form has no body bytes of its own.
+		if err := WriteMultipartForm(bb, req.multipartForm, req.multipartFormBoundary); err != nil {
 			bb.SetString(err.Error())
 		}
 	}
-
-	req.bodyRaw = nil
-
+	// The form belongs to the old body.
+	req.RemoveMultipartFormFiles()
 	oldBody := bb.B
 	bb.B = body
+	req.bodyExposed = false
 	return oldBody
 }
 
@@ -1085,21 +1179,35 @@ func (req *Request) Body() []byte {
 		}
 		return body
 	}
-	return req.bodyBytes()
+	body := req.bodyBytes()
+	req.bodyExposed = body != nil
+	return body
 }
 
 // AppendBody appends p to request body.
 //
 // It is safe re-using p after the function returns.
 func (req *Request) AppendBody(p []byte) {
+	if len(p) > 0 {
+		req.resetPostArgs()
+	}
 	req.RemoveMultipartFormFiles()
+	if req.bodyRaw != nil {
+		req.bufferBodyRaw(len(p))
+	}
 	req.closeBodyStream()     //nolint:errcheck
 	req.bodyBuffer().Write(p) //nolint:errcheck
 }
 
 // AppendBodyString appends s to request body.
 func (req *Request) AppendBodyString(s string) {
+	if s != "" {
+		req.resetPostArgs()
+	}
 	req.RemoveMultipartFormFiles()
+	if req.bodyRaw != nil {
+		req.bufferBodyRaw(len(s))
+	}
 	req.closeBodyStream()           //nolint:errcheck
 	req.bodyBuffer().WriteString(s) //nolint:errcheck
 }
@@ -1108,6 +1216,7 @@ func (req *Request) AppendBodyString(s string) {
 //
 // It is safe re-using body argument after the function returns.
 func (req *Request) SetBody(body []byte) {
+	req.resetPostArgs()
 	req.RemoveMultipartFormFiles()
 	req.closeBodyStream() //nolint:errcheck
 	req.bodyBuffer().Set(body)
@@ -1115,6 +1224,7 @@ func (req *Request) SetBody(body []byte) {
 
 // SetBodyString sets request body.
 func (req *Request) SetBodyString(body string) {
+	req.resetPostArgs()
 	req.RemoveMultipartFormFiles()
 	req.closeBodyStream() //nolint:errcheck
 	req.bodyBuffer().SetString(body)
@@ -1122,6 +1232,13 @@ func (req *Request) SetBodyString(body string) {
 
 // ResetBody resets request body.
 func (req *Request) ResetBody() {
+	req.resetPostArgs()
+	req.bodyExposed = false
+	req.resetBody()
+}
+
+// resetBody leaves bodyExposed for the caller to clear with the other flags.
+func (req *Request) resetBody() {
 	req.bodyRaw = nil
 	req.RemoveMultipartFormFiles()
 	req.closeBodyStream() //nolint:errcheck
@@ -1180,9 +1297,12 @@ func (req *Request) copyToSkipBody(dst *Request) {
 	req.uri.CopyTo(&dst.uri)
 	dst.parsedURI = req.parsedURI
 
-	req.postArgs.CopyTo(&dst.postArgs)
+	var size int
+	dst.postArgs.args, size = copyArgsSize(dst.postArgs.args, req.postArgs.args)
+	dst.postArgsUsed += size
 	dst.parsedPostArgs = req.parsedPostArgs
 	dst.isTLS = req.isTLS
+	dst.timeout = req.timeout
 
 	dst.UseHostHeader = req.UseHostHeader
 	dst.DisableRedirectPathNormalizing = req.DisableRedirectPathNormalizing
@@ -1282,6 +1402,11 @@ func (req *Request) PostArgs() *Args {
 	return &req.postArgs
 }
 
+func (req *Request) resetPostArgs() {
+	req.postArgs.Reset()
+	req.parsedPostArgs = false
+}
+
 func (req *Request) parsePostArgs() {
 	if req.parsedPostArgs {
 		return
@@ -1291,7 +1416,40 @@ func (req *Request) parsePostArgs() {
 	if !hasMediaType(req.Header.ContentType(), strPostArgsContentType) {
 		return
 	}
-	req.postArgs.ParseBytes(req.bodyBytes())
+	body := req.bodyBytes()
+	req.postArgsUsed += len(body)
+	req.postArgs.ParseBytes(body)
+}
+
+// maxRetainedPostArgsBytes is the size of the post args buffers Reset keeps.
+const maxRetainedPostArgsBytes = 1 << 20
+
+// releaseLargePostArgs drops the post args buffers if they are too large to
+// keep for the next request. Unlike the header and the URI they aren't bounded
+// by the read buffer size.
+//
+// Unused args still own their buffers, so all of them have to be checked. That
+// is only done once enough was used for them to be over the limit. Values set
+// through Args are only counted when this request is written or was filled by
+// CopyTo. Other calls to QueryString only count by the size of its buffer.
+func (req *Request) releaseLargePostArgs() {
+	a := &req.postArgs
+	retained := cap(a.buf) + cap(a.args)*int(unsafe.Sizeof(argsKV{}))
+	if retained <= maxRetainedPostArgsBytes {
+		if req.postArgsUsed <= maxRetainedPostArgsBytes {
+			return
+		}
+		req.postArgsUsed = 0
+		for _, kv := range a.args[:cap(a.args)] {
+			retained += cap(kv.key) + cap(kv.value)
+		}
+		if retained <= maxRetainedPostArgsBytes {
+			return
+		}
+	}
+	req.postArgsUsed = 0
+	a.args = nil
+	a.buf = nil
 }
 
 // ErrNoMultipartForm means that the request's Content-Type
@@ -1378,7 +1536,7 @@ func (req *Request) MultipartFormWithLimit(maxBodySize int) (*multipart.Form, er
 			if req.body != nil {
 				req.body.Reset()
 			}
-			req.Header.del(strContentEncoding)
+			req.Header.delBytesCaseInsensitive(strContentEncoding)
 		}()
 	}
 
@@ -1388,12 +1546,12 @@ func (req *Request) MultipartFormWithLimit(maxBodySize int) (*multipart.Form, er
 	}
 
 	var err error
-	ce := req.Header.peek(strContentEncoding)
+	ce := req.Header.ContentEncoding()
 
 	if req.bodyStream != nil {
 		bodyStream := req.bodyStream
 		var lr *io.LimitedReader
-		if caseInsensitiveCompare(ce, strGzip) {
+		if caseInsensitiveCompare(ce, strGzip) || caseInsensitiveCompare(ce, strXGzip) {
 			if bodyStream, err = gzip.NewReader(bodyStream); err != nil {
 				return nil, fmt.Errorf("cannot gunzip request body: %w", err)
 			}
@@ -1423,12 +1581,6 @@ func (req *Request) MultipartFormWithLimit(maxBodySize int) (*multipart.Form, er
 				err = drainErr
 			}
 		}
-		if rs, ok := req.bodyStream.(*requestStream); ok && err == nil && rs.truncated() {
-			// The peer stopped sending before Content-Length was reached. A
-			// request stream reports that as a plain io.EOF, which the drain
-			// above takes for the end of the body.
-			err = io.ErrUnexpectedEOF
-		}
 		if lr != nil && lr.N <= 0 {
 			err = ErrBodyTooLarge
 		}
@@ -1446,7 +1598,7 @@ func (req *Request) MultipartFormWithLimit(maxBodySize int) (*multipart.Form, er
 		}
 	} else {
 		body := req.bodyBytes()
-		if caseInsensitiveCompare(ce, strGzip) {
+		if caseInsensitiveCompare(ce, strGzip) || caseInsensitiveCompare(ce, strXGzip) {
 			if body, err = gunzipData(body, maxBodySize); err != nil {
 				return nil, fmt.Errorf("cannot gunzip request body: %w", err)
 			}
@@ -1554,14 +1706,14 @@ func (req *Request) preReadMultipartForm(r *bufio.Reader, contentLength int) (re
 
 	// The cheap conditions come first: asking SetBoundary about the empty
 	// boundary of a body that isn't multipart allocates an error each time.
-	if req.multipartFormBoundary == "" || len(req.Header.peek(strContentEncoding)) != 0 ||
+	if req.multipartFormBoundary == "" || len(req.Header.ContentEncoding()) != 0 ||
 		!multipartFormBoundaryWritable(req.multipartFormBoundary) {
 		return false, nil
 	}
 
 	req.multipartForm, err = readMultipartForm(r, req.multipartFormBoundary, contentLength, defaultMaxInMemoryFileSize)
 	if err != nil {
-		req.Reset()
+		req.resetFailedBody()
 	} else {
 		req.preParsedFormSize = contentLength
 	}
@@ -1659,11 +1811,7 @@ func readMultipartForm(r io.Reader, boundary string, size, maxInMemoryFileSize i
 // Reset clears request contents.
 func (req *Request) Reset() {
 	req.userValues.Reset() // it should be at the top, since some values might implement io.Closer interface
-	if !req.KeepBodyBuffer {
-		if bodyPoolSizeLimit := int(atomic.LoadInt64(&requestBodyPoolSizeLimit)); bodyPoolSizeLimit >= 0 && req.body != nil {
-			req.ReleaseBody(bodyPoolSizeLimit)
-		}
-	}
+	req.releaseBodyOverPoolLimit()
 	req.Header.Reset()
 	req.resetSkipHeader()
 	req.timeout = 0
@@ -1673,12 +1821,32 @@ func (req *Request) Reset() {
 	req.DisableRedirectPathNormalizing = false
 }
 
-func (req *Request) resetSkipHeader() {
+// releaseBodyOverPoolLimit releases a body buffer over the SetBodySizePoolLimit
+// limit, unless KeepBodyBuffer is set.
+func (req *Request) releaseBodyOverPoolLimit() {
+	if req.KeepBodyBuffer || req.body == nil {
+		return
+	}
+	if bodyPoolSizeLimit := int(atomic.LoadInt64(&requestBodyPoolSizeLimit)); bodyPoolSizeLimit >= 0 {
+		req.ReleaseBody(bodyPoolSizeLimit)
+	}
+}
+
+// resetFailedBody keeps the header, so that the server's ErrorHandler can tell
+// which request failed.
+func (req *Request) resetFailedBody() {
+	req.releaseBodyOverPoolLimit()
 	req.ResetBody()
+}
+
+func (req *Request) resetSkipHeader() {
+	req.resetBody()
 	req.uri.Reset()
-	req.parsedURI = false
 	req.postArgs.Reset()
+	req.releaseLargePostArgs()
+	req.parsedURI = false
 	req.parsedPostArgs = false
+	req.bodyExposed = false
 	req.isTLS = false
 }
 
@@ -1711,6 +1879,7 @@ func (resp *Response) Reset() {
 	resp.laddr = nil
 	resp.ImmediateHeaderFlush = false
 	resp.StreamBody = false
+	resp.StreamBodyIf = nil
 	if cb := resp.completionCallback; cb != nil {
 		resp.completionCallback = nil
 		cb()
@@ -1763,6 +1932,7 @@ func (resp *Response) resetSkipHeader() {
 //   - Or close the connection.
 //
 // io.EOF is returned if r is closed before reading the first header byte.
+// If the body fails to read, the header is kept.
 func (req *Request) Read(r *bufio.Reader) error {
 	return req.ReadLimitBody(r, 0)
 }
@@ -1793,6 +1963,7 @@ var ErrGetOnly = errors.New("fasthttp: non-get request received")
 //   - Or close the connection.
 //
 // io.EOF is returned if r is closed before reading the first header byte.
+// If the body fails to read, the header is kept.
 func (req *Request) ReadLimitBody(r *bufio.Reader, maxBodySize int) error {
 	req.resetSkipHeader()
 	if err := req.Header.Read(r); err != nil {
@@ -1835,7 +2006,7 @@ func (req *Request) readBodyStream(r *bufio.Reader, maxBodySize int, getOnly, pr
 		return nil
 	}
 
-	return req.ContinueReadBodyStream(r, maxBodySize, preParseMultipartForm)
+	return req.continueReadBodyStream(r, maxBodySize, preParseMultipartForm, true)
 }
 
 // MayContinue returns true if the request contains
@@ -1863,6 +2034,9 @@ func (req *Request) MayContinue() bool {
 // If maxBodySize > 0 and the body size exceeds maxBodySize,
 // then ErrBodyTooLarge is returned.
 func (req *Request) ContinueReadBody(r *bufio.Reader, maxBodySize int, preParseMultipartForm ...bool) error {
+	// Args parsed from a body that wasn't read yet (e.g. by ExpectHandler) are stale.
+	req.resetPostArgs()
+
 	var err error
 	contentLength := req.Header.ContentLength()
 	if contentLength > 0 {
@@ -1909,7 +2083,10 @@ func (req *Request) ContinueReadBody(r *bufio.Reader, maxBodySize int, preParseM
 //
 // If maxBodySize > 0 and the body size exceeds maxBodySize,
 // then ErrBodyTooLarge is returned.
+//
+// If reading the body fails, the body is reset and the header is kept.
 func (req *Request) ReadBody(r *bufio.Reader, contentLength, maxBodySize int) (err error) {
+	req.resetPostArgs()
 	bodyBuf := req.bodyBuffer()
 	bodyBuf.Reset()
 
@@ -1923,11 +2100,13 @@ func (req *Request) ReadBody(r *bufio.Reader, contentLength, maxBodySize int) (e
 		}
 	default:
 		bodyBuf.B, err = readBodyIdentity(r, maxBodySize, bodyBuf.B)
-		req.Header.SetContentLength(len(bodyBuf.B))
+		if err == nil {
+			req.Header.SetContentLength(len(bodyBuf.B))
+		}
 	}
 
 	if err != nil {
-		req.Reset()
+		req.resetFailedBody()
 		return err
 	}
 	return nil
@@ -1941,22 +2120,24 @@ func (req *Request) ReadBody(r *bufio.Reader, contentLength, maxBodySize int) (e
 // A body larger than a positive maxBodySize is made available through
 // BodyStream, including multipart forms that would otherwise be pre-parsed.
 func (req *Request) ContinueReadBodyStream(r *bufio.Reader, maxBodySize int, preParseMultipartForm ...bool) error {
-	var err error
+	return req.continueReadBodyStream(r, maxBodySize, len(preParseMultipartForm) == 0 || preParseMultipartForm[0], false)
+}
+
+// continueReadBodyStream marks streams the server will drain after the handler returns.
+func (req *Request) continueReadBodyStream(r *bufio.Reader, maxBodySize int, preParseMultipartForm, serverOwned bool) error {
+	// Args parsed from a body that wasn't read yet (e.g. by ExpectHandler) are stale.
+	req.resetPostArgs()
+
 	contentLength := req.Header.ContentLength()
-	if contentLength > 0 && (maxBodySize <= 0 || contentLength <= maxBodySize) {
-		if len(preParseMultipartForm) == 0 || preParseMultipartForm[0] {
-			if read, perr := req.preReadMultipartForm(r, contentLength); read {
-				return perr
-			}
-			// A form with a boundary that mime/multipart can't write again is
-			// kept as it came. It is read into memory instead of left on the
-			// stream, so that reading the form doesn't use up the body of a
-			// request that is written afterwards. A larger body, of which
-			// pre-reading would have moved files to disk, stays on the stream.
-			if contentLength <= defaultMaxInMemoryFileSize && req.multipartFormBoundary != "" &&
-				len(req.Header.peek(strContentEncoding)) == 0 {
-				return req.ReadBody(r, contentLength, maxBodySize)
-			}
+	if preParseMultipartForm && contentLength > 0 && (maxBodySize <= 0 || contentLength <= maxBodySize) {
+		if read, err := req.preReadMultipartForm(r, contentLength); read {
+			return err
+		}
+		// Keep a small form with a boundary that mime/multipart can't write
+		// again in memory. Larger forms stay on the stream.
+		if contentLength <= defaultMaxInMemoryFileSize && req.multipartFormBoundary != "" &&
+			len(req.Header.ContentEncoding()) == 0 {
+			return req.ReadBody(r, contentLength, maxBodySize)
 		}
 	}
 
@@ -1975,26 +2156,22 @@ func (req *Request) ContinueReadBodyStream(r *bufio.Reader, maxBodySize int, pre
 
 	bodyBuf := req.bodyBuffer()
 	bodyBuf.Reset()
-	bodyBuf.B, err = readBodyWithStreaming(r, contentLength, maxBodySize, bodyBuf.B)
-	if err != nil {
-		if err == ErrBodyTooLarge {
-			req.Header.SetContentLength(contentLength)
-			req.body = bodyBuf
-			req.bodyStream = acquireRequestStream(bodyBuf, r, &req.Header)
-			return nil
+	if contentLength >= 0 {
+		// Prefetch only from this body, leaving the next request in r (#1816).
+		// requestStream reads chunked bodies itself.
+		n := min(contentLength, maxBodySize, 8*1024)
+		var err error
+		bodyBuf.B, err = appendBodyFixedSize(r, bodyBuf.B, n)
+		if err != nil {
+			req.resetFailedBody()
+			return err
 		}
-		if err == errChunkedStream {
-			req.body = bodyBuf
-			req.bodyStream = acquireRequestStream(bodyBuf, r, &req.Header)
-			return nil
-		}
-		req.Reset()
-		return err
+		req.Header.SetContentLength(contentLength)
 	}
 
-	req.body = bodyBuf
-	req.bodyStream = acquireRequestStream(bodyBuf, r, &req.Header)
-	req.Header.SetContentLength(contentLength)
+	rs := acquireRequestStream(bodyBuf, r, &req.Header)
+	rs.serverOwned = serverOwned
+	req.bodyStream = rs
 	return nil
 }
 
@@ -2004,6 +2181,7 @@ func (req *Request) ContinueReadBodyStream(r *bufio.Reader, maxBodySize int, pre
 // maxBodySize when reading responses from untrusted sources.
 // If StreamBody is true, the caller must not read from or reuse r until
 // BodyStream is fully read or CloseBodyStream is called.
+// StreamBodyIf limits this to some responses.
 //
 // io.EOF is returned if r is closed before reading the first header byte.
 func (resp *Response) Read(r *bufio.Reader) error {
@@ -2032,6 +2210,8 @@ var errTooManyInterimResponses = errors.New("fasthttp: too many 1xx informationa
 // exposed through BodyStream without being fully buffered.
 // The caller must not read from or reuse r until BodyStream is fully read or
 // CloseBodyStream is called.
+// StreamBodyIf limits this to some responses; maxBodySize applies to the
+// others.
 //
 // io.EOF is returned if r is closed before reading the first header byte.
 func (resp *Response) ReadLimitBody(r *bufio.Reader, maxBodySize int) error {
@@ -2079,8 +2259,9 @@ func (resp *Response) readLimitBody(r *bufio.Reader, maxBodySize int, head, conn
 		resp.Header.SetConnectionClose()
 	}
 
-	// A response without a body can't have trailers.
-	if resp.Header.ContentLength() == -1 && !resp.StreamBody && !resp.mustSkipBody() {
+	// A response without a body can't have trailers, and a body stream reads
+	// its own. StreamBodyIf may have left a body buffered under StreamBody.
+	if resp.Header.ContentLength() == -1 && resp.bodyStream == nil && !resp.mustSkipBody() {
 		err = resp.Header.ReadTrailer(r)
 		if err != nil {
 			if err == io.EOF {
@@ -2101,6 +2282,8 @@ func (resp *Response) readLimitBody(r *bufio.Reader, maxBodySize int, head, conn
 // exposed through BodyStream without being fully buffered.
 // The caller must not read from or reuse r until BodyStream is fully read or
 // CloseBodyStream is called.
+// StreamBodyIf limits this to some responses; maxBodySize applies to the
+// others.
 func (resp *Response) ReadBody(r *bufio.Reader, maxBodySize int) (err error) {
 	bodyBuf := resp.bodyBuffer()
 	bodyBuf.Reset()
@@ -2111,7 +2294,7 @@ func (resp *Response) ReadBody(r *bufio.Reader, maxBodySize int) (err error) {
 		// parser leaves this out for 'Connection: Upgrade', which may have no body.
 		resp.Header.SetConnectionClose()
 	}
-	if resp.StreamBody {
+	if resp.StreamBody && (resp.StreamBodyIf == nil || resp.StreamBodyIf(&resp.Header)) {
 		resp.bodyStream = acquireResponseStream(bodyBuf, r, &resp.Header)
 		return nil
 	}
@@ -2370,8 +2553,11 @@ func (req *Request) Write(w *bufio.Writer) error {
 		req.Header.SetMultipartFormBoundary(req.multipartFormBoundary)
 	}
 
-	if len(body) == 0 {
+	if len(body) == 0 && req.postArgs.Len() > 0 {
 		body = req.postArgs.QueryString()
+		if len(body) > 0 {
+			return req.writePostArgs(w, body)
+		}
 	}
 	hasBody := len(body) != 0 || !req.Header.ignoreBody()
 	chunked := hasBody && len(req.Header.trailer) > 0 && req.Header.IsHTTP11()
@@ -2412,6 +2598,54 @@ func (req *Request) Write(w *bufio.Writer) error {
 	return err
 }
 
+// writePostArgs writes the header and body, the encoded PostArgs. They get the
+// form content type by default, as application/octet-stream would keep the server
+// from parsing them. The default is not kept on the request, which may get
+// another body later.
+func (req *Request) writePostArgs(w *bufio.Writer, body []byte) error {
+	req.postArgsUsed += len(body)
+
+	h := &req.Header
+	chunked := len(h.trailer) > 0 && h.IsHTTP11()
+	contentLength := len(body)
+	if chunked {
+		contentLength = -1
+	}
+	if h.disableSpecialHeader {
+		if err := h.setRawBodyFraming(contentLength, true); err != nil {
+			return err
+		}
+	} else {
+		h.SetContentLength(contentLength)
+	}
+
+	if err := req.writePostArgsHeader(w); err != nil {
+		return err
+	}
+
+	if chunked {
+		if err := writeBufferedBodyChunked(w, body); err != nil {
+			return err
+		}
+		return h.writeTrailer(w)
+	}
+	_, err := w.Write(body)
+	return err
+}
+
+// writePostArgsHeader writes the header with the form content type if none is set.
+// The defer also restores the content type when w panics, as reusing the request
+// would otherwise overwrite the shared strPostArgsContentType.
+func (req *Request) writePostArgsHeader(w *bufio.Writer) error {
+	h := &req.Header
+	if len(h.contentType) == 0 && !h.noDefaultContentType {
+		contentType := h.contentType
+		h.contentType = strPostArgsContentType
+		defer func() { h.contentType = contentType }()
+	}
+	return req.writeHeader(w)
+}
+
 // writeHeader adds URL credentials only while serializing this request.
 func (req *Request) writeHeader(w *bufio.Writer) error {
 	if req.parsedURI && len(req.uri.username) > 0 {
@@ -2422,9 +2656,11 @@ func (req *Request) writeHeader(w *bufio.Writer) error {
 
 func (req *Request) writeHeaderWithBasicAuth(w *bufio.Writer) error {
 	h := &req.Header
+	// A field counts whatever the case of its name, which is the caller's
+	// when the header doesn't normalize names.
 	first, repeated := -1, false
 	for i := range h.h {
-		if !bytes.Equal(h.h[i].key, strAuthorization) {
+		if !caseInsensitiveCompare(h.h[i].key, strAuthorization) {
 			continue
 		}
 		if first >= 0 {
@@ -2451,7 +2687,7 @@ func (req *Request) writeHeaderWithBasicAuth(w *bufio.Writer) error {
 		defer func() { h.h = all }()
 		h.h = append(make([]argsKV, 0, len(all)), all[:first+1]...)
 		for i := first + 1; i < len(all); i++ {
-			if !bytes.Equal(all[i].key, strAuthorization) {
+			if !caseInsensitiveCompare(all[i].key, strAuthorization) {
 				h.h = append(h.h, all[i])
 			}
 		}
@@ -2532,6 +2768,12 @@ func (resp *Response) WriteDeflateLevel(w *bufio.Writer, level int) error {
 }
 
 func (resp *Response) brotliBody(level int) {
+	resp.brotliBodyInline(level, false)
+}
+
+// brotliBodyInline is brotliBody, on the calling goroutine under the
+// conditions gzipBodyInline gives.
+func (resp *Response) brotliBodyInline(level int, inline bool) {
 	if len(resp.Header.ContentEncoding()) > 0 {
 		// It looks like the body is already compressed.
 		// Do not compress it again.
@@ -2540,6 +2782,14 @@ func (resp *Response) brotliBody(level int) {
 
 	if !resp.Header.isCompressibleContentType() {
 		// The content-type cannot be compressed.
+		return
+	}
+
+	if resp.Header.StatusCode() == StatusPartialContent {
+		// The body is the range of the uncompressed body that
+		// Content-Range gives. Do not compress it, but send the Vary
+		// header a 200 response would have (RFC 9110 section 15.3.7).
+		resp.Header.addVaryBytes(strAcceptEncoding)
 		return
 	}
 
@@ -2561,7 +2811,7 @@ func (resp *Response) brotliBody(level int) {
 			return
 		}
 		w := responseBodyPool.Get()
-		w.B = AppendBrotliBytesLevel(w.B, bodyBytes, level)
+		w.B = appendBrotliBytesLevel(w.B, bodyBytes, level, inline)
 
 		// Hack: swap resp.body with w.
 		if resp.body != nil {
@@ -2575,6 +2825,13 @@ func (resp *Response) brotliBody(level int) {
 }
 
 func (resp *Response) gzipBody(level int) {
+	resp.gzipBodyInline(level, false)
+}
+
+// gzipBodyInline is gzipBody, except that with inline set a body that isn't
+// streamed is compressed on the calling goroutine while an inline slot is
+// free.
+func (resp *Response) gzipBodyInline(level int, inline bool) {
 	if len(resp.Header.ContentEncoding()) > 0 {
 		// It looks like the body is already compressed.
 		// Do not compress it again.
@@ -2583,6 +2840,14 @@ func (resp *Response) gzipBody(level int) {
 
 	if !resp.Header.isCompressibleContentType() {
 		// The content-type cannot be compressed.
+		return
+	}
+
+	if resp.Header.StatusCode() == StatusPartialContent {
+		// The body is the range of the uncompressed body that
+		// Content-Range gives. Do not compress it, but send the Vary
+		// header a 200 response would have (RFC 9110 section 15.3.7).
+		resp.Header.addVaryBytes(strAcceptEncoding)
 		return
 	}
 
@@ -2604,7 +2869,7 @@ func (resp *Response) gzipBody(level int) {
 			return
 		}
 		w := responseBodyPool.Get()
-		w.B = AppendGzipBytesLevel(w.B, bodyBytes, level)
+		w.B = appendGzipBytesLevel(w.B, bodyBytes, level, inline)
 
 		// Hack: swap resp.body with w.
 		if resp.body != nil {
@@ -2618,6 +2883,12 @@ func (resp *Response) gzipBody(level int) {
 }
 
 func (resp *Response) deflateBody(level int) {
+	resp.deflateBodyInline(level, false)
+}
+
+// deflateBodyInline is deflateBody, on the calling goroutine under the
+// conditions gzipBodyInline gives.
+func (resp *Response) deflateBodyInline(level int, inline bool) {
 	if len(resp.Header.ContentEncoding()) > 0 {
 		// It looks like the body is already compressed.
 		// Do not compress it again.
@@ -2626,6 +2897,14 @@ func (resp *Response) deflateBody(level int) {
 
 	if !resp.Header.isCompressibleContentType() {
 		// The content-type cannot be compressed.
+		return
+	}
+
+	if resp.Header.StatusCode() == StatusPartialContent {
+		// The body is the range of the uncompressed body that
+		// Content-Range gives. Do not compress it, but send the Vary
+		// header a 200 response would have (RFC 9110 section 15.3.7).
+		resp.Header.addVaryBytes(strAcceptEncoding)
 		return
 	}
 
@@ -2647,7 +2926,7 @@ func (resp *Response) deflateBody(level int) {
 			return
 		}
 		w := responseBodyPool.Get()
-		w.B = AppendDeflateBytesLevel(w.B, bodyBytes, level)
+		w.B = appendDeflateBytesLevel(w.B, bodyBytes, level, inline)
 
 		// Hack: swap resp.body with w.
 		if resp.body != nil {
@@ -2666,6 +2945,11 @@ func (resp *Response) zstdBody(level int) {
 	}
 
 	if !resp.Header.isCompressibleContentType() {
+		return
+	}
+
+	if resp.Header.StatusCode() == StatusPartialContent {
+		resp.Header.addVaryBytes(strAcceptEncoding)
 		return
 	}
 
@@ -2713,6 +2997,8 @@ type compressedBodyStream struct {
 	originalLock   sync.Mutex
 	originalClosed bool
 	closeErr       error
+	// closePanic is the panic recovered from the body stream's Close.
+	closePanic *ErrBodyStreamWritePanic
 }
 
 // Read starts compressing on the first call, so the body stream is read only
@@ -2772,9 +3058,56 @@ func (s *compressedBodyStream) Close() error {
 }
 
 func (s *compressedBodyStream) write(sw *bufio.Writer) {
-	s.compressErr = s.compress(sw, s.bodyStream, s.level)
-	s.closeErr = s.closeOriginal(s.compressErr)
-	close(s.done)
+	// done is closed however the compressor ends. A Read or a Close of the
+	// body stream that panics is the stream's failure, as it is for a body
+	// that isn't compressed: on this goroutine nothing else would recover
+	// it.
+	defer close(s.done)
+	s.compressErr = s.recoverCompress(sw)
+	s.closeErr = s.recoverCloseOriginal(s.compressErr)
+}
+
+func (s *compressedBodyStream) recoverCompress(sw *bufio.Writer) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = newBodyStreamWritePanic(recovered)
+		}
+	}()
+	return s.compress(sw, s.bodyStream, s.level)
+}
+
+func (s *compressedBodyStream) recoverCloseOriginal(wErr error) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			s.closePanic = newBodyStreamWritePanic(recovered)
+			err = s.closePanic
+		}
+	}()
+	return s.closeOriginal(wErr)
+}
+
+// recoveredClosePanic returns the panic of the body stream's Close that the
+// compressor's goroutine recovered, if it has ended and did. An error the
+// Close returned isn't one, whatever it wraps.
+func (s *compressedBodyStream) recoveredClosePanic() *ErrBodyStreamWritePanic {
+	select {
+	case <-s.done:
+		return s.closePanic
+	default:
+		return nil
+	}
+}
+
+// asCompressedBodyStream returns the compressed body bodyStream is, or
+// nil.
+func asCompressedBodyStream(bodyStream io.Reader) *compressedBodyStream {
+	switch bodyStream := bodyStream.(type) {
+	case *compressedBodyStream:
+		return bodyStream
+	case *boundedCompressedBodyStream:
+		return &bodyStream.compressedBodyStream
+	}
+	return nil
 }
 
 func (s *compressedBodyStream) closeOriginal(wErr error) error {
@@ -2783,10 +3116,11 @@ func (s *compressedBodyStream) closeOriginal(wErr error) error {
 
 	var err error
 	if !s.originalClosed {
+		// Before the call: a Close that panicked isn't tried again.
+		s.originalClosed = true
 		if bsc, ok := s.bodyStream.(io.Closer); ok {
 			err = bsc.Close()
 		}
-		s.originalClosed = true
 	}
 	if bsc, ok := s.bodyStream.(ReadCloserWithError); ok {
 		if errc := bsc.CloseWithError(wErr); err == nil {
@@ -2951,13 +3285,14 @@ func (resp *Response) write(conn net.Conn, w *bufio.Writer) error {
 	}
 	if sendBody && len(resp.Header.trailer) > 0 && resp.Header.IsHTTP11() {
 		resp.Header.SetContentLength(-1)
+		dateTrailer := resp.Header.allowsDateTrailer()
 		if err := resp.Header.Write(w); err != nil {
 			return err
 		}
 		if err := writeBufferedBodyChunked(w, body); err != nil {
 			return err
 		}
-		return resp.Header.writeTrailer(w)
+		return resp.Header.writeTrailer(w, dateTrailer)
 	}
 	header := resp.Header.serialize(w)
 	// A response the buffer cannot hold at all costs a partial copy and a
@@ -3064,14 +3399,18 @@ type ErrBodyStreamWritePanic struct {
 	error
 }
 
+func newBodyStreamWritePanic(recovered any) *ErrBodyStreamWritePanic {
+	return &ErrBodyStreamWritePanic{
+		error: fmt.Errorf("panic while writing body stream: %+v", recovered),
+	}
+}
+
 func (resp *Response) writeBodyStream(w *bufio.Writer, sendBody bool) (err error) {
 	resp.Header.written = true
 	defer func() {
 		resp.Header.written = false
 		if r := recover(); r != nil {
-			err = &ErrBodyStreamWritePanic{
-				error: fmt.Errorf("panic while writing body stream: %+v", r),
-			}
+			err = newBodyStreamWritePanic(r)
 		}
 	}()
 
@@ -3099,6 +3438,8 @@ func (resp *Response) writeBodyStream(w *bufio.Writer, sendBody bool) (err error
 		}
 	} else {
 		resp.Header.SetContentLength(-1)
+		// Decided with the header section: the stream may set a Date later.
+		dateTrailer := resp.Header.allowsDateTrailer()
 		if err = resp.Header.Write(w); err == nil {
 			if resp.ImmediateHeaderFlush {
 				err = w.Flush()
@@ -3106,7 +3447,7 @@ func (resp *Response) writeBodyStream(w *bufio.Writer, sendBody bool) (err error
 			// Trailers frame the body, so a response without one has none.
 			if err == nil && sendBody {
 				if err = writeBodyChunked(w, resp.bodyStream); err == nil {
-					err = resp.Header.writeTrailer(w)
+					err = resp.Header.writeTrailer(w, dateTrailer)
 				}
 			}
 		}
@@ -3629,6 +3970,10 @@ func writeBufferedBodyChunked(w *bufio.Writer, body []byte) error {
 // the given limit.
 var ErrBodyTooLarge = errors.New("fasthttp: body size exceeds the given limit")
 
+var limitedReaderPool = sync.Pool{
+	New: func() any { return new(io.LimitedReader) },
+}
+
 func copyZeroAllocWithLimit(w io.Writer, r io.Reader, maxBodySize int) (int64, error) {
 	if maxBodySize <= 0 {
 		return copyZeroAlloc(w, r)
@@ -3642,18 +3987,16 @@ func copyZeroAllocWithLimit(w io.Writer, r io.Reader, maxBodySize int) (int64, e
 	if limit < math.MaxInt64 {
 		limit++
 	}
-	lr := &io.LimitedReader{
-		R: r,
-		N: limit,
-	}
+	lr := limitedReaderPool.Get().(*io.LimitedReader) //nolint:forcetypeassert
+	lr.R = r
+	lr.N = limit
 	n, err := copyZeroAlloc(w, lr)
-	if err != nil {
-		return n, err
+	if err == nil && lr.N <= 0 {
+		err = ErrBodyTooLarge
 	}
-	if lr.N <= 0 {
-		return n, ErrBodyTooLarge
-	}
-	return n, nil
+	lr.R = nil
+	limitedReaderPool.Put(lr)
+	return n, err
 }
 
 func readBody(r *bufio.Reader, contentLength, maxBodySize int, dst []byte) ([]byte, error) {
@@ -3661,35 +4004,6 @@ func readBody(r *bufio.Reader, contentLength, maxBodySize int, dst []byte) ([]by
 		return dst, ErrBodyTooLarge
 	}
 	return appendBodyFixedSize(r, dst, contentLength)
-}
-
-var errChunkedStream = errors.New("chunked stream")
-
-func readBodyWithStreaming(r *bufio.Reader, contentLength, maxBodySize int, dst []byte) (b []byte, err error) {
-	if contentLength == -1 {
-		// handled in requestStream.Read()
-		return b, errChunkedStream
-	}
-
-	dst = dst[:0]
-
-	readN := min(maxBodySize, contentLength)
-	readN = min(readN, 8*1024)
-
-	// A fixed-length pre-read function should be used here; otherwise,
-	// it may read content beyond the request body into areas outside
-	// the br buffer. This could affect the handling of the next request
-	// in the br buffer, if there is one. The original two branches can
-	// be handled with this single branch. by the way,
-	// fix issue: https://github.com/valyala/fasthttp/issues/1816
-	b, err = appendBodyFixedSize(r, dst, readN)
-	if err != nil {
-		return b, err
-	}
-	if contentLength > maxBodySize {
-		return b, ErrBodyTooLarge
-	}
-	return b, nil
 }
 
 func readBodyIdentity(r *bufio.Reader, maxBodySize int, dst []byte) ([]byte, error) {
@@ -3783,6 +4097,17 @@ func readBodyChunked(r *bufio.Reader, maxBodySize int, dst []byte) ([]byte, erro
 		}
 		if maxBodySize > 0 && len(dst)+chunkSize > maxBodySize {
 			return dst, ErrBodyTooLarge
+		}
+		if size := len(dst) + chunkSize + strCRLFLen; len(dst) > 100*1024*1024 && cap(dst) < size {
+			// roundUpForSliceCap doesn't round up above 100MB. Grow by a quarter,
+			// so that not every further chunk copies the whole body.
+			n := len(dst) + len(dst)/4
+			if maxBodySize > 0 {
+				n = min(n-strCRLFLen, maxBodySize) + strCRLFLen
+			}
+			if n > size {
+				dst = append(make([]byte, 0, n), dst...)
+			}
 		}
 		dst, err = appendBodyFixedSize(r, dst, chunkSize+strCRLFLen)
 		if err != nil {
