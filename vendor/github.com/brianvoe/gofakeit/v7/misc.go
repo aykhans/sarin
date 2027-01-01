@@ -33,18 +33,13 @@ func shuffleAnySlice(f *Faker, v any) {
 		return
 	}
 
-	s := reflect.ValueOf(v)
-	n := s.Len()
+	n := reflect.ValueOf(v).Len()
 
 	if n <= 1 {
 		return
 	}
 
-	swap := func(i, j int) {
-		tmp := reflect.ValueOf(s.Index(i).Interface())
-		s.Index(i).Set(s.Index(j))
-		s.Index(j).Set(tmp)
-	}
+	swap := reflect.Swapper(v)
 
 	//if size is > int32 probably it will never finish, or ran out of entropy
 	i := n - 1
@@ -75,7 +70,11 @@ func RandomMapKey(mapI any) any { return randomMapKey(GlobalFaker, mapI) }
 func (f *Faker) RandomMapKey(mapI any) any { return randomMapKey(f, mapI) }
 
 func randomMapKey(f *Faker, mapI any) any {
-	keys := reflect.ValueOf(mapI).MapKeys()
+	v := reflect.ValueOf(mapI)
+	if !v.IsValid() || v.Kind() != reflect.Map || v.Len() == 0 {
+		return nil
+	}
+	keys := v.MapKeys()
 
 	// A map is read in a random order, sort the keys so the same seed picks the same key
 	sort.Slice(keys, func(i, j int) bool { return lessMapKey(keys[i], keys[j]) })

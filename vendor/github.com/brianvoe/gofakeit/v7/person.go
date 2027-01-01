@@ -2,6 +2,7 @@ package gofakeit
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -378,19 +379,22 @@ func email(f *Faker) string {
 	return string(b)
 }
 
-// Teams takes in an array of people and team names and randomly places the people into teams as evenly as possible
+// Teams randomly distributes people as evenly as possible among distinct team names.
+// Repeated team names are counted only once, in order of first appearance.
 func Teams(peopleArray []string, teamsArray []string) map[string][]string {
 	return teams(GlobalFaker, peopleArray, teamsArray)
 }
 
-// Teams takes in an array of people and team names and randomly places the people into teams as evenly as possible
+// Teams randomly distributes people as evenly as possible among distinct team names.
+// Repeated team names are counted only once, in order of first appearance.
 func (f *Faker) Teams(peopleArray []string, teamsArray []string) map[string][]string {
 	return teams(f, peopleArray, teamsArray)
 }
 
 func teams(f *Faker, people []string, teams []string) map[string][]string {
-	// Shuffle the people if more than 1
+	// Shuffle a copy of the people if more than 1, the slice belongs to the caller
 	if len(people) > 1 {
+		people = slices.Clone(people)
 		shuffleStrings(f, people)
 	}
 
@@ -399,18 +403,25 @@ func teams(f *Faker, people []string, teams []string) map[string][]string {
 		return teamsOutput
 	}
 
-	// The first len(people) % len(teams) teams get one person more, so no team is
-	// more than one person smaller than another
-	perTeam, extra := len(people)/len(teams), len(people)%len(teams)
+	// Keep the first occurrence of each name so a later one cannot overwrite its members.
+	names := make([]string, 0, len(teams))
+	for _, team := range teams {
+		if _, ok := teamsOutput[team]; !ok {
+			names = append(names, team)
+			teamsOutput[team] = []string{}
+		}
+	}
+
+	// Give the first extra teams one more person each.
+	perTeam, extra := len(people)/len(names), len(people)%len(names)
 
 	peopleIndex := 0
-	for i, team := range teams {
+	for i, team := range names {
 		numPer := perTeam
 		if i < extra {
 			numPer++
 		}
 
-		teamsOutput[team] = []string{}
 		for range numPer {
 			teamsOutput[team] = append(teamsOutput[team], people[peopleIndex])
 			peopleIndex++
