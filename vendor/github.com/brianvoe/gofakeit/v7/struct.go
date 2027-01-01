@@ -30,7 +30,11 @@ func Struct(v any) error { return structFunc(GlobalFaker, v) }
 func (f *Faker) Struct(v any) error { return structFunc(f, v) }
 
 func structFunc(f *Faker, v any) error {
-	return r(f, reflect.TypeOf(v), reflect.ValueOf(v), "", 0, 0)
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() || (rv.Kind() == reflect.Pointer && rv.IsNil()) {
+		return errors.New("cannot populate a nil Struct destination")
+	}
+	return r(f, rv.Type(), rv, "", "", 0, 0)
 }
 
 // isJSONRawMessage reports whether t is encoding/json.RawMessage.
@@ -41,7 +45,8 @@ func isJSONRawMessage(t reflect.Type) bool {
 	return t.PkgPath() == "encoding/json/jsontext" && t.Name() == "Value" && t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8
 }
 
-func r(f *Faker, t reflect.Type, v reflect.Value, tag string, size int, depth int) error {
+// r fills in v based on the fake tag of the field. The format tag of the field is only used by times.
+func r(f *Faker, t reflect.Type, v reflect.Value, tag string, format string, size int, depth int) error {
 	// Handle special types
 
 	// encoding/json has two special types: RawMessage and Number.
@@ -57,9 +62,9 @@ func r(f *Faker, t reflect.Type, v reflect.Value, tag string, size int, depth in
 	// Handle generic types
 	switch t.Kind() {
 	case reflect.Pointer:
-		return rPointer(f, t, v, tag, size, depth)
+		return rPointer(f, t, v, tag, format, size, depth)
 	case reflect.Struct:
-		return rStruct(f, t, v, tag, depth)
+		return rStruct(f, t, v, tag, format, depth)
 	case reflect.String:
 		return rString(f, t, v, tag)
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
@@ -71,7 +76,7 @@ func r(f *Faker, t reflect.Type, v reflect.Value, tag string, size int, depth in
 	case reflect.Bool:
 		return rBool(f, t, v, tag)
 	case reflect.Array, reflect.Slice:
-		return rSlice(f, t, v, tag, size, depth)
+		return rSlice(f, t, v, tag, format, size, depth)
 	case reflect.Map:
 		return rMap(f, t, v, tag, size, depth)
 	}
@@ -105,13 +110,10 @@ func rCustom(f *Faker, v reflect.Value, tag string) error {
 		return err
 	}
 
-	// Create new element of expected type
-	field := reflect.New(reflect.TypeOf(fValue))
-	field.Elem().Set(reflect.ValueOf(fValue))
-
-	// Check if element is pointer if so
-	// grab the underlying value
-	fieldElem := field.Elem()
+	fieldElem := reflect.ValueOf(fValue)
+	if !fieldElem.IsValid() {
+		return fmt.Errorf("lookup %q returned nil", fName)
+	}
 	if fieldElem.Kind() == reflect.Pointer {
 		fieldElem = fieldElem.Elem()
 	}
@@ -122,6 +124,10 @@ func rCustom(f *Faker, v reflect.Value, tag string) error {
 		return errors.New("field kind " + fieldElem.Kind().String() + " does not match expected kind " + v.Kind().String())
 	}
 
+	if !fieldElem.CanConvert(v.Type()) {
+		return fmt.Errorf("cannot convert lookup result %s to %s", fieldElem.Type(), v.Type())
+	}
+
 	// Set the value
 	v.Set(fieldElem.Convert(v.Type()))
 
@@ -130,7 +136,7 @@ func rCustom(f *Faker, v reflect.Value, tag string) error {
 	return nil
 }
 
-func rStruct(f *Faker, t reflect.Type, v reflect.Value, tag string, depth int) error {
+func rStruct(f *Faker, t reflect.Type, v reflect.Value, tag string, format string, depth int) error {
 	// Prevent recursing deeper than configured levels
 	if depth >= RecursiveDepth {
 		return nil
@@ -138,7 +144,12 @@ func rStruct(f *Faker, t reflect.Type, v reflect.Value, tag string, depth int) e
 
 	// Check if tag exists, if so run custom function
 	if t.Name() != "" && tag != "" {
-		return rCustom(f, v, tag)
+		err := rCustom(f, v, tag)
+		if err != nil && t == reflect.TypeFor[time.Time]() {
+			// A time in a slice or array can also come from text, like a time field
+			return rTime(f, v, tag, format)
+		}
+		return err
 	}
 
 	// Check if struct is fakeable
@@ -149,6 +160,12 @@ func rStruct(f *Faker, t reflect.Type, v reflect.Value, tag string, depth int) e
 		}
 
 		v.Set(reflect.ValueOf(value))
+		return nil
+	}
+
+	// A time in a slice, array or map has no exported fields to fill in
+	if t == reflect.TypeFor[time.Time]() && v.CanSet() {
+		v.Set(reflect.ValueOf(date(f)))
 		return nil
 	}
 
@@ -165,8 +182,9 @@ func rStruct(f *Faker, t reflect.Type, v reflect.Value, tag string, depth int) e
 			continue
 		}
 
-		// Check to make sure you can set it or that it's an embedded(anonymous) field
-		if !elementV.CanSet() && !elementT.Anonymous {
+		// Check to make sure you can set it or that it's an embedded(anonymous) struct,
+		// which can have exported fields even if the struct itself is unexported
+		if !elementV.CanSet() && !(elementT.Anonymous && isStructOrPointer(elementT.Type)) {
 			continue
 		}
 
@@ -181,7 +199,7 @@ func rStruct(f *Faker, t reflect.Type, v reflect.Value, tag string, depth int) e
 			}
 
 			// Run rTime on the element
-			err := rTime(f, elementT, elemV, fakeTag)
+			err := rTime(f, elemV, fakeTag, elementT.Tag.Get("format"))
 			if err != nil {
 				return err
 			}
@@ -226,7 +244,7 @@ func rStruct(f *Faker, t reflect.Type, v reflect.Value, tag string, depth int) e
 		}
 
 		// Recursively call r() to fill in the struct
-		err := r(f, elementT.Type, elementV, fakeTag, size, depth+1)
+		err := r(f, elementT.Type, elementV, fakeTag, elementT.Tag.Get("format"), size, depth+1)
 		if err != nil {
 			return err
 		}
@@ -235,7 +253,15 @@ func rStruct(f *Faker, t reflect.Type, v reflect.Value, tag string, depth int) e
 	return nil
 }
 
-func rPointer(f *Faker, t reflect.Type, v reflect.Value, tag string, size int, depth int) error {
+// isStructOrPointer reports whether t is a struct or a pointer to a struct
+func isStructOrPointer(t reflect.Type) bool {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.Kind() == reflect.Struct
+}
+
+func rPointer(f *Faker, t reflect.Type, v reflect.Value, tag string, format string, size int, depth int) error {
 	elemT := t.Elem()
 	// Prevent recursing deeper than configured levels
 	if depth >= RecursiveDepth {
@@ -243,15 +269,18 @@ func rPointer(f *Faker, t reflect.Type, v reflect.Value, tag string, size int, d
 	}
 
 	if v.IsNil() {
+		if !v.CanSet() {
+			return nil
+		}
 		nv := reflect.New(elemT).Elem()
-		err := r(f, elemT, nv, tag, size, depth+1)
+		err := r(f, elemT, nv, tag, format, size, depth+1)
 		if err != nil {
 			return err
 		}
 
 		v.Set(nv.Addr())
 	} else {
-		err := r(f, elemT, v.Elem(), tag, size, depth+1)
+		err := r(f, elemT, v.Elem(), tag, format, size, depth+1)
 		if err != nil {
 			return err
 		}
@@ -260,7 +289,7 @@ func rPointer(f *Faker, t reflect.Type, v reflect.Value, tag string, size int, d
 	return nil
 }
 
-func rSlice(f *Faker, t reflect.Type, v reflect.Value, tag string, size int, depth int) error {
+func rSlice(f *Faker, t reflect.Type, v reflect.Value, tag string, format string, size int, depth int) error {
 	// If you cant even set it dont even try
 	if !v.CanSet() {
 		return errors.New("cannot set slice")
@@ -294,6 +323,9 @@ func rSlice(f *Faker, t reflect.Type, v reflect.Value, tag string, size int, dep
 	// If the value has a len and is less than the size
 	// use that instead of the requested size
 	elemLen := v.Len()
+	if t.Kind() == reflect.Array && elemLen == 0 {
+		return nil
+	}
 	if elemLen == 0 && size == -1 {
 		size = number(f, 1, 10)
 	} else if elemLen != 0 && (size == -1 || elemLen < size) {
@@ -306,7 +338,7 @@ func rSlice(f *Faker, t reflect.Type, v reflect.Value, tag string, size int, dep
 	// Loop through the elements length and set based upon the index
 	for i := 0; i < size; i++ {
 		nv := reflect.New(elemT)
-		err := r(f, elemT, nv.Elem(), tag, ogSize, depth+1)
+		err := r(f, elemT, nv.Elem(), tag, format, ogSize, depth+1)
 		if err != nil {
 			return err
 		}
@@ -360,14 +392,14 @@ func rMap(f *Faker, t reflect.Type, v reflect.Value, tag string, size int, depth
 	for i := 0; i < newSize; i++ {
 		// Create new key
 		mapIndex := reflect.New(t.Key())
-		err := r(f, t.Key(), mapIndex.Elem(), "", -1, depth+1)
+		err := r(f, t.Key(), mapIndex.Elem(), "", "", -1, depth+1)
 		if err != nil {
 			return err
 		}
 
 		// Create new value
 		mapValue := reflect.New(t.Elem())
-		err = r(f, t.Elem(), mapValue.Elem(), "", -1, depth+1)
+		err = r(f, t.Elem(), mapValue.Elem(), "", "", -1, depth+1)
 		if err != nil {
 			return err
 		}
@@ -423,7 +455,7 @@ func rInt(f *Faker, t reflect.Type, v reflect.Value, tag string) error {
 			return err
 		}
 
-		i, err := strconv.ParseInt(genStr, 10, 64)
+		i, err := strconv.ParseInt(genStr, 10, t.Bits())
 		if err != nil {
 			return err
 		}
@@ -435,20 +467,12 @@ func rInt(f *Faker, t reflect.Type, v reflect.Value, tag string) error {
 			return err
 		}
 
-		switch i := value.(type) {
-		case int:
-			v.SetInt(int64(i))
-		case int8:
-			v.SetInt(int64(i))
-		case int16:
-			v.SetInt(int64(i))
-		case int32:
-			v.SetInt(int64(i))
-		case int64:
-			v.SetInt(int64(i))
-		default:
-			return errors.New("call to Fake method did not return an integer")
+		// The method can return a wider type than the field
+		n := reflect.ValueOf(value).Int()
+		if v.OverflowInt(n) {
+			return fmt.Errorf("call to Fake method returned %v for %s: %w", n, t, strconv.ErrRange)
 		}
+		v.SetInt(n)
 	} else {
 		// If no tag or error converting to int, set with random value
 		switch t.Kind() {
@@ -475,7 +499,7 @@ func rUint(f *Faker, t reflect.Type, v reflect.Value, tag string) error {
 			return err
 		}
 
-		u, err := strconv.ParseUint(genStr, 10, 64)
+		u, err := strconv.ParseUint(genStr, 10, t.Bits())
 		if err != nil {
 			return err
 		}
@@ -487,20 +511,12 @@ func rUint(f *Faker, t reflect.Type, v reflect.Value, tag string) error {
 			return err
 		}
 
-		switch i := value.(type) {
-		case uint:
-			v.SetUint(uint64(i))
-		case uint8:
-			v.SetUint(uint64(i))
-		case uint16:
-			v.SetUint(uint64(i))
-		case uint32:
-			v.SetUint(uint64(i))
-		case uint64:
-			v.SetUint(uint64(i))
-		default:
-			return errors.New("call to Fake method did not return an unsigned integer")
+		// The method can return a wider type than the field
+		n := reflect.ValueOf(value).Uint()
+		if v.OverflowUint(n) {
+			return fmt.Errorf("call to Fake method returned %v for %s: %w", n, t, strconv.ErrRange)
 		}
+		v.SetUint(n)
 	} else {
 		// If no tag or error converting to uint, set with random value
 		switch t.Kind() {
@@ -527,7 +543,7 @@ func rFloat(f *Faker, t reflect.Type, v reflect.Value, tag string) error {
 			return err
 		}
 
-		f, err := strconv.ParseFloat(genStr, 64)
+		f, err := strconv.ParseFloat(genStr, t.Bits())
 		if err != nil {
 			return err
 		}
@@ -539,14 +555,12 @@ func rFloat(f *Faker, t reflect.Type, v reflect.Value, tag string) error {
 			return err
 		}
 
-		switch i := value.(type) {
-		case float32:
-			v.SetFloat(float64(i))
-		case float64:
-			v.SetFloat(float64(i))
-		default:
-			return errors.New("call to Fake method did not return a float")
+		// The method can return a wider type than the field
+		n := reflect.ValueOf(value).Float()
+		if v.OverflowFloat(n) {
+			return fmt.Errorf("call to Fake method returned %v for %s: %w", n, t, strconv.ErrRange)
 		}
+		v.SetFloat(n)
 	} else {
 		// If no tag or error converting to float, set with random value
 		switch t.Kind() {
@@ -594,7 +608,7 @@ func rBool(f *Faker, t reflect.Type, v reflect.Value, tag string) error {
 }
 
 // rTime will set a time.Time field the best it can from either the default date tag or from the generate tag
-func rTime(f *Faker, t reflect.StructField, v reflect.Value, tag string) error {
+func rTime(f *Faker, v reflect.Value, tag string, format string) error {
 	if tag != "" {
 		// Generate time
 		timeOutput, err := generate(f, tag)
@@ -610,9 +624,9 @@ func rTime(f *Faker, t reflect.StructField, v reflect.Value, tag string) error {
 		}
 
 		// Check to see if they are passing in a format	to parse the time
-		timeFormat, timeFormatOK := t.Tag.Lookup("format")
-		if timeFormatOK {
-			timeFormat = javaDateTimeFormatToGolangFormat(timeFormat)
+		timeFormat := ""
+		if format != "" {
+			timeFormat = javaDateTimeFormatToGolangFormat(format)
 		} else {
 			// If tag == "{date}" use time.RFC3339
 			// They are attempting to use the default date lookup
@@ -621,6 +635,14 @@ func rTime(f *Faker, t reflect.StructField, v reflect.Value, tag string) error {
 			} else {
 				// Default format of time.Now().String()
 				timeFormat = "2006-01-02 15:04:05.999999999 -0700 MST"
+
+				// A zone without a name has its offset again as the name, like +0545 +0545 in Nepal.
+				// Parse only takes whole hours, like -03, as a name, so leave the second one out
+				const offset = len(" +0545")
+				if n := len(timeOutput) - offset; n >= offset && timeOutput[n:] == timeOutput[n-offset:n] {
+					timeOutput = timeOutput[:n]
+					timeFormat = strings.TrimSuffix(timeFormat, " MST")
+				}
 			}
 		}
 

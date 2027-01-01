@@ -25,6 +25,7 @@ const hashtag = '#'
 const questionmark = '?'
 const dash = '-'
 const base58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+const nanoBase32 = "13456789abcdefghijkmnopqrstuwxyz"
 const minUint = 0
 const maxUint = ^uint(0)
 const minInt = -maxInt - 1
@@ -65,7 +66,7 @@ func replaceWithNumbers(f *Faker, str string) string {
 		}
 	}
 	if str[0] == hashtag && bytestr[0] == '0' {
-		bytestr[0] = byte(f.IntN(8)+1) + '0'
+		bytestr[0] = byte(f.IntN(9)+1) + '0'
 	}
 
 	return string(bytestr)
@@ -119,7 +120,7 @@ func replaceWithNumbersAndLetters(f *Faker, str string) string {
 		}
 	}
 	if str[0] == hashtag && bytestr[0] == '0' {
-		bytestr[0] = byte(f.IntN(8)+1) + '0'
+		bytestr[0] = byte(f.IntN(9)+1) + '0'
 	}
 	for i := start; i < len(bytestr); i++ {
 		if bytestr[i] == questionmark {
@@ -136,7 +137,8 @@ func randLetter(f *Faker) rune {
 }
 
 func randCharacter(f *Faker, s string) string {
-	return string(s[f.Int64()%int64(len(s))])
+	// Clear the sign bit so the modulo is always a valid index.
+	return string(s[f.Uint64()&^(1<<63)%uint64(len(s))])
 }
 
 // Generate random lowercase ASCII letter between a and f
@@ -288,9 +290,15 @@ func anyToString(a any) string {
 		return string(bytes)
 	}
 
-	// If it's a struct, map, or slice, convert to JSON
+	// An error is written as its message and a type with its own text form, like time.Time, as that
+	// text. As json they would be written as {} and with quotes around it.
+	if value, err := fieldValue(a); err == nil {
+		a = value
+	}
+
+	// If it's a struct, a pointer to one, a map, or a slice, convert to JSON
 	switch reflect.TypeOf(a).Kind() {
-	case reflect.Struct, reflect.Map, reflect.Slice:
+	case reflect.Struct, reflect.Pointer, reflect.Map, reflect.Slice:
 		b, err := json.Marshal(a)
 		if err == nil {
 			return string(b)
